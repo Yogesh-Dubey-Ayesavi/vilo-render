@@ -2,9 +2,9 @@
 
 # V I L O &nbsp; R E N D E R
 
-**Design your video as a web page. Get an MP4, fast, on any ordinary computer.**
+**A fast, CPU-first renderer that turns HTML, CSS and JavaScript into MP4 video.**
 
-[Quick start](#quick-start) · [How it works](#how-it-works) · [Interface](#interface) · [Contributing](#contributing)
+[Quick start](#quick-start) · [How it works](#how-it-works) · [Node.js API](#nodejs-api) · [Contributing](#contributing)
 
 [![Tests](https://github.com/Yogesh-Dubey-Ayesavi/vilo-render/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/Yogesh-Dubey-Ayesavi/vilo-render/actions/workflows/test.yml)
 
@@ -23,7 +23,9 @@
 - [How it works](#how-it-works)
 - [Speed](#speed)
 - [Quick start](#quick-start)
-- [Interface](#interface)
+- [Node.js API](#nodejs-api)
+- [Command line](#command-line)
+- [Options](#options)
 - [Building a video page](#building-a-video-page)
 - [Limits](#limits)
 - [Project structure](#project-structure)
@@ -34,47 +36,47 @@
 
 If you edit videos, you already know the idea: footage at the bottom, then titles, captions and logos stacked on top, each with its own timing and movement.
 
-Here the timeline is a web page. You place footage, text and sound with HTML, style them with CSS and animate them. `vilo-render` turns that page into a finished MP4.
+Here the timeline is a web page. You place footage, text and audio with HTML, style them with CSS and animate them with CSS or GSAP. `vilo-render` composites that page and encodes it to an H.264 MP4.
 
-It is made for videos produced by code: captioned reels, templates filled with new text, or hundreds of versions of one edit on a server.
+It is made for programmatic video: captioned reels, templates filled from data, or batch rendering on a server.
 
 ## Features
 
-- **No GPU needed.** It runs on a laptop or a plain cloud server. On a Mac it can use the GPU if you ask.
-- **Footage, text, images and sound** in one pass, with trimming, speed changes, volume and fades
+- **CPU-first.** It runs on a laptop or a cloud server without a GPU. On a Mac, GPU rendering through Metal is optional.
+- **Video, text, images and audio** in one render, with trimming, playback speed, volume and fades
 - **CSS and [GSAP](https://gsap.com) animation:** movement, scale, rotation, opacity, blur, masks and blend modes
-- **It checks its own work** by comparing sample frames with what a browser shows
-- **A report after every render**, listing anything you should know, such as a missing file
-- **One command or one function**, so it fits a terminal, a script or a server
+- **Self-checking:** it compares sample frames with real Chrome screenshots
+- **A render report** with timings, frame counts and warnings, such as a missing file
+- **A CLI and a Node.js API** with TypeScript types
 
 ## How it works
 
-The usual way to film a web page is to take a screenshot of all of it for every frame. One minute at 30 frames a second is 1,800 screenshots, and most of them show the same title in a slightly different place.
+Most HTML-to-video tools use headless Chrome to screenshot the whole page for every frame. One minute at 30 fps is 1,800 screenshots, and most of them show the same title in a slightly different position.
 
-`vilo-render` works like an editor instead. It takes one picture of each layer, notes how that layer moves, and stacks the layers over the footage.
+`vilo-render` works like a compositor instead. Chrome rasterises each layer once, the engine records that layer's transform, opacity and effects for every frame, and a native C++ compositor blends the layers over the decoded footage.
 
 ```mermaid
 flowchart LR
-    A["Your page"] --> B["Split into layers<br/>footage, titles, captions"]
-    B --> C["One picture of each layer<br/>and a note of how it moves"]
-    C --> D["Check sample frames<br/>against the browser"]
-    D --> E["Stack the layers<br/>over the footage"]
+    A["HTML page"] --> B["Split into layers<br/>video, titles, captions"]
+    B --> C["Rasterise each layer once,<br/>record its animation"]
+    C --> D["Compare sample frames<br/>with Chrome"]
+    D --> E["Composite and encode<br/>C++, x264"]
     E --> F["MP4"]
-    A --> G["Mix the sound"] --> F
+    A --> G["Mix audio<br/>FFmpeg"] --> F
 ```
 
-When a layer's look changes, such as a counter or a highlighted word, it gets a new picture. When a frame cannot be built from layers, the browser draws that whole frame. This is slower, but nothing goes missing.
+When a layer's pixels change, such as a counter or a highlighted word, it is rasterised again. When a frame cannot be built from layers, the engine falls back to a full Chrome screenshot for that frame. This is slower, but nothing goes missing.
 
 ## Speed
 
-Measured on an 8 GB M1 Mac without its GPU, at 1080×1920:
+Total render time at 1080×1920, 30 fps, on an M1 Mac with 8 GB of RAM. `vilo-render` used the CPU only.
 
-| Video | A screenshot for every frame | `vilo-render` |
+| Video | Chrome render | `vilo-render` |
 | --- | --- | --- |
 | 60 seconds, 18 shots, word-by-word captions | 421 s | **106 s** |
-| 40 seconds, animated story, captions and four sounds | 200 s | **84–108 s** |
+| 40 seconds, animated story, captions and four audio tracks | 200 s | **84–108 s** |
 
-The 60-second figures are for the picture only. These are one or two runs each, so expect yours to differ. Videos full of changing shapes or heavy blur gain much less.
+**Chrome render** means headless Chrome taking a screenshot of every frame, with one worker. The 60-second `vilo-render` time leaves out audio. These are one or two runs each, so expect yours to differ. Shape morphing and heavy blur gain much less.
 
 ## Quick start
 
@@ -122,52 +124,93 @@ node bin/vilo-render.js render my-video -o hello.mp4
 
 The first render takes a little longer, because it also compiles the engine.
 
-## Interface
+## Node.js API
 
-There is one thing to learn: give it a folder, get a video.
-
-**From the terminal**
+Install it in your project straight from GitHub:
 
 ```bash
-vilo-render render my-video -o out.mp4 --quality high --fps 30
+npm install github:Yogesh-Dubey-Ayesavi/vilo-render
 ```
 
-**From code**
+One function does the work. Give it a project folder and it returns a report.
 
 ```js
 import { render } from "vilo-render";
 
-const report = await render({ dir: "my-video", output: "out.mp4", quality: "high", fps: 30 });
-console.log(report.total_s, report.notes);
+const report = await render({ dir: "my-video", output: "out.mp4" });
+console.log(`${report.frames} frames in ${report.total_s} s`, report.notes);
 ```
 
-To use it in another project, run `npm pack` here, then `npm install` the file it makes there.
+**Show progress and allow cancelling**
+
+```js
+const controller = new AbortController();
+// call controller.abort() to stop the render
+
+await render({
+    dir: "my-video",
+    output: "out.mp4",
+    quality: "high",
+    fps: 60,
+    onProgress: ({ seconds, step }) => console.log(`${seconds.toFixed(1)} s  ${step}`),
+    signal: controller.signal,
+});
+```
+
+**Render several versions from data**
+
+```js
+import { cp, readFile, writeFile } from "node:fs/promises";
+import { render } from "vilo-render";
+
+for (const name of ["Asha", "Ravi", "Meera"]) {
+    const dir = `builds/${name}`;
+    await cp("my-video", dir, { recursive: true });
+    const page = await readFile(`${dir}/index.html`, "utf8");
+    await writeFile(`${dir}/index.html`, page.replace("Hello, world", `Hello, ${name}`));
+    await render({ dir, output: `out/${name}.mp4` });
+}
+```
+
+If a render fails, the promise rejects with an error that says why, and no half-finished video is left behind. To compile the native code ahead of time, for example in a server image, call `build()`.
+
+**The report**
+
+| Field | Meaning |
+| --- | --- |
+| `output` | Path of the finished video |
+| `total_s` | Render time in seconds |
+| `frames`, `duration_s` | Length of the video |
+| `full_page_frames` | Frames that fell back to a full Chrome screenshot. Fewer is faster |
+| `notes` | Warnings: missing files, page errors, slow parts |
+
+## Command line
+
+```bash
+npx vilo-render render my-video -o out.mp4 --quality high --fps 30
+```
+
+Add `--json` to print the report as JSON, so other programs can read it.
+
+## Options
+
+The API and the command line take the same options. On the command line, use dashes: `videoBitrate` becomes `--video-bitrate`.
 
 | Option | What it does | If left out |
 | --- | --- | --- |
-| `dir` | The folder with your `index.html` | The current folder |
+| `dir` | The folder with your `index.html`. On the command line, just write its path | The current folder |
 | `output` | Where the video goes | `renders/` in your folder |
 | `quality` | `draft`, `looks`, `standard`, `delivery` or `high` | `looks` |
 | `fps` | Frames per second | 30, or the page's own setting |
 | `start`, `end` | Render only this part, in seconds | The whole video |
-| `crf` or `videoBitrate` | Exact quality, or a bitrate such as `10M` | Set by `quality` |
-| `workers` | How many processor threads to use | Automatic |
-| `gpu` | Use the Mac's GPU | Off |
+| `crf` or `videoBitrate` | x264 CRF, or a target bitrate such as `10M` | Set by `quality` |
+| `workers` | Number of CPU threads for compositing | Automatic |
+| `gpu` | Composite and encode on the GPU (Mac only) | Off |
 | `bestEffort` | `false` stops the render if a file is missing | Carries on and tells you |
-| `onProgress` | A function called at each step (code only) | |
-| `signal` | An `AbortSignal` that stops the render (code only) | |
+| `onProgress` | A function called at each step (API only) | |
+| `signal` | An `AbortSignal` that stops the render (API only) | |
 
-In the terminal, write names with dashes: `videoBitrate` becomes `--video-bitrate`. `--help` lists every option, and [`src/index.d.ts`](src/index.d.ts) has their types.
-
-**The report** tells you how it went. The most useful parts:
-
-| Field | Meaning |
-| --- | --- |
-| `output` | The finished video |
-| `total_s` | How long the render took, in seconds |
-| `frames`, `duration_s` | The length of the video |
-| `full_page_frames` | Frames the browser had to draw whole. Fewer is faster |
-| `notes` | Anything to look at: missing files, page errors, slow parts |
+`--help` lists every option, and [`src/index.d.ts`](src/index.d.ts) has their types.
 
 ## Building a video page
 
@@ -188,7 +231,7 @@ For GSAP, create a paused timeline and register it: `window.__timelines = { main
 ## Limits
 
 - It writes **MP4 (H.264)** only, with an even width and height.
-- **Lottie, WebGPU, 3D scenes, motion blur, sound effect chains and scripts that run on the clock** are not supported. The engine looks for them before it starts and tells you, so they are not silently left out.
+- **Lottie, WebGPU, 3D scenes, motion blur, audio effect chains and scripts that run on the clock** are not supported. The engine looks for them before it starts and tells you, so they are not silently left out.
 - **The self-check is a sample**, not every frame. The report says how many arrangements were not checked.
 - **Intel and AMD processors** need AVX2, which most made since about 2015 have.
 - Windows is not supported yet.
@@ -202,11 +245,11 @@ For GSAP, create a paused timeline and register it: `window.__timelines = { main
 bin/vilo-render.js   The command
 src/render.js        Runs the steps in order. Start reading here
 src/options.js       Every option and its checks
-src/page.js          Runs in the browser: finds the layers and follows their movement
-src/sound.js         Mixes the sound
+src/page.js          Runs in Chrome: finds the layers and records their animation
+src/sound.js         Mixes the audio
 src/features.js      What the engine cannot do, and how it notices
-native/cpu.cpp       Stacks the layers and encodes the video
-native/gpu.swift     The same, on a Mac's GPU
+native/cpu.cpp       The CPU compositor and encoder
+native/gpu.swift     The GPU version, for Mac (Metal)
 test/                Test pages and the comparison with the browser
 ```
 
@@ -221,8 +264,9 @@ Contributions are welcome, and you do not have to write code. A page that render
 1. Fork the repository and make a branch: `git switch -c fix/short-name`.
 2. Run `npm install`, then make your change.
 3. If it changes the picture or the sound, add a case to `test/pages`.
-4. Run `npm test`. It takes about a minute, makes its own footage, and compares every frame with the browser's.
-5. Open a pull request that says what changed, why, and how you checked it.
+4. Run `npm run format` to tidy the code. For `native/gpu.swift`, use `npm run format:swift` on a Mac.
+5. Run `npm test`. It takes about a minute, makes its own footage, and compares every frame with the browser's.
+6. Open a pull request that says what changed, why, and how you checked it.
 
 **Good places to start:** Windows support, more output formats, faster shape animation, and anything under [Limits](#limits).
 

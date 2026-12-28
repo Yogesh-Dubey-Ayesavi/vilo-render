@@ -3,19 +3,53 @@
   "version": "0.1.0",
   "description": "Renders HTML video compositions to MP4 on the CPU. Chrome draws each layer once; a native compositor makes the frames.",
   "author": "Yogesh Dubey",
-  "repository": { "type": "git", "url": "git+https://github.com/Yogesh-Dubey-Ayesavi/vilo-render.git" },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Yogesh-Dubey-Ayesavi/vilo-render.git"
+  },
   "license": "UNLICENSED",
   "type": "module",
-  "engines": { "node": ">=22" },
-  "os": ["darwin", "linux"],
-  "bin": { "vilo-render": "bin/vilo-render.js" },
-  "exports": { ".": { "types": "./src/index.d.ts", "default": "./src/index.js" } },
-  "files": ["bin", "src", "native"],
+  "engines": {
+    "node": ">=22"
+  },
+  "os": [
+    "darwin",
+    "linux"
+  ],
+  "bin": {
+    "vilo-render": "bin/vilo-render.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts",
+      "default": "./src/index.js"
+    }
+  },
+  "files": [
+    "bin",
+    "src",
+    "native"
+  ],
   "scripts": {
     "build": "node bin/vilo-render.js --build",
-    "test": "node --test test/render.test.js test/hyperframes.test.js"
+    "test": "node --test test/render.test.js test/hyperframes.test.js",
+    "format": "prettier --write . && clang-format -i native/cpu.cpp",
+    "format:check": "prettier --check . && clang-format --dry-run --Werror native/cpu.cpp",
+    "format:swift": "swift format -i native/gpu.swift"
   },
-  "dependencies": { "puppeteer-core": "25.19.0" },
-  "peerDependencies": { "hyperframes": ">=0.10.68" },
-  "peerDependenciesMeta": { "hyperframes": { "optional": true } }
+  "dependencies": {
+    "puppeteer-core": "25.19.0"
+  },
+  "peerDependencies": {
+    "hyperframes": ">=0.10.68"
+  },
+  "peerDependenciesMeta": {
+    "hyperframes": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "clang-format-node": "4.0.7",
+    "prettier": "3.10.3"
+  }
 }

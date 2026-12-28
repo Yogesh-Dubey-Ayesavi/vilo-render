@@ -1,16 +1,217 @@
-<!doctype html><html><head><meta charset="utf-8"><script src="https://cdn.jsdelivr.net/npm/gsap@3.15.0/dist/gsap.min.js"></script>
-<style>*{margin:0;padding:0;box-sizing:border-box} html,body{width:1080px;height:1920px;overflow:hidden;background:#101820} #root{position:relative;width:1080px;height:1920px;overflow:hidden;font-family:Outfit,sans-serif;color:#fff} .v{position:absolute;inset:0;overflow:hidden} .v video{width:100%;height:100%;object-fit:cover} </style></head><body>
-<div id="root" data-composition-id="main" data-start="0" data-duration="6" data-width="1080" data-height="1920">
-<div class="v" id="w1"><video id="v1" class="clip" src="footage/one.mp4" data-start="0" data-duration="2.6" data-track-index="0" muted playsinline ></video></div><div class="v" id="w2"><video id="v2" class="clip" src="footage/two.mp4" data-start="2" data-duration="2.7" data-track-index="0" muted playsinline ></video></div>
-<div id="persp" style="position:absolute;left:140px;top:200px;width:800px;height:500px;perspective:1200px"><div id="card3" style="width:100%;height:100%;border-radius:40px;overflow:hidden;background:#fff;color:#111;font-size:90px;padding:60px">3D card tilt</div></div>
-<div id="glass" style="position:absolute;left:120px;top:900px;width:840px;height:300px;border-radius:48px;background:rgba(255,255,255,.18);border:2px solid rgba(255,255,255,.5);backdrop-filter:blur(24px);font-size:80px;padding:80px">Glass card</div>
-<div id="blend" style="position:absolute;inset:0;background:linear-gradient(120deg,#ff5f6d,#2255ff);mix-blend-mode:overlay;opacity:.7"></div>
-<svg id="svg" style="position:absolute;left:200px;top:1300px;width:680px;height:200px;overflow:visible" viewBox="0 0 680 200"><path id="p" d="M10 150 C 200 -50 400 300 670 50" fill="none" stroke="#FFD84D" stroke-width="16" stroke-linecap="round" stroke-dasharray="900" stroke-dashoffset="900"/></svg>
-<div id="slide" style="position:absolute;left:-600px;top:1560px;font-size:90px;font-weight:700;filter:drop-shadow(0 10px 12px rgba(0,0,0,.6))">Left tween</div>
-<div id="pip" style="position:absolute;right:60px;top:1240px;width:300px;height:300px;border-radius:50%;overflow:hidden;border:10px solid #fff;box-shadow:0 10px 40px #000"><video id="v3" class="clip" src="footage/two.mp4" data-start="1" data-duration="2.5" data-track-index="0" muted playsinline data-playback-rate="0.5" data-media-start="0.4" style="width:100%;height:100%;object-fit:cover"></video></div>
-<div id="fade" style="position:absolute;left:100px;top:1700px;width:880px;height:160px;overflow:hidden;-webkit-mask-image:linear-gradient(90deg,transparent,#000 20%,#000 80%,transparent)"><div id="tick" style="white-space:nowrap;font-size:80px">ticker text runs along here and goes on and on for long</div></div></div>
-<script>window.__timelines=window.__timelines||{};const tl=gsap.timeline({paused:true});
-tl.fromTo("#w2",{clipPath:"circle(0% at 50% 50%)"},{clipPath:"circle(75% at 50% 50%)",duration:.7},2);
-tl.fromTo("#card3",{rotationY:-50,rotationX:10,opacity:0},{rotationY:0,rotationX:0,opacity:1,duration:1.2},.2);tl.fromTo("#glass",{y:200,opacity:0},{y:0,opacity:1,duration:.6},.8);
-tl.to("#p",{strokeDashoffset:0,duration:1},1);tl.to("#slide",{left:100,duration:.8,ease:"power2.out"},1.2);tl.fromTo("#pip",{scale:0},{scale:1,duration:.5,ease:"back.out"},1);
-tl.to("#tick",{x:-900,duration:6,ease:"none"},0);tl.to("#card3",{clipPath:"inset(0% 0% 100% 0% round 40px)",duration:.5},4);tl.fromTo("#w1",{clipPath:"polygon(0% 0%,100% 0%,100% 100%,0% 100%)"},{clipPath:"polygon(20% 0%,100% 10%,80% 100%,0% 90%)",duration:1},.5);window.__timelines["main"]=tl;</script></body></html>
+<!doctype html>
+<html>
+    <head>
+        <meta charset="utf-8" />
+        <script src="https://cdn.jsdelivr.net/npm/gsap@3.15.0/dist/gsap.min.js"></script>
+        <style>
+            * {
+                margin: 0;
+                padding: 0;
+                box-sizing: border-box;
+            }
+            html,
+            body {
+                width: 1080px;
+                height: 1920px;
+                overflow: hidden;
+                background: #101820;
+            }
+            #root {
+                position: relative;
+                width: 1080px;
+                height: 1920px;
+                overflow: hidden;
+                font-family: Outfit, sans-serif;
+                color: #fff;
+            }
+            .v {
+                position: absolute;
+                inset: 0;
+                overflow: hidden;
+            }
+            .v video {
+                width: 100%;
+                height: 100%;
+                object-fit: cover;
+            }
+        </style>
+    </head>
+    <body>
+        <div id="root" data-composition-id="main" data-start="0" data-duration="6" data-width="1080" data-height="1920">
+            <div class="v" id="w1">
+                <video
+                    id="v1"
+                    class="clip"
+                    src="footage/one.mp4"
+                    data-start="0"
+                    data-duration="2.6"
+                    data-track-index="0"
+                    muted
+                    playsinline
+                ></video>
+            </div>
+            <div class="v" id="w2">
+                <video
+                    id="v2"
+                    class="clip"
+                    src="footage/two.mp4"
+                    data-start="2"
+                    data-duration="2.7"
+                    data-track-index="0"
+                    muted
+                    playsinline
+                ></video>
+            </div>
+            <div
+                id="persp"
+                style="position: absolute; left: 140px; top: 200px; width: 800px; height: 500px; perspective: 1200px"
+            >
+                <div
+                    id="card3"
+                    style="
+                        width: 100%;
+                        height: 100%;
+                        border-radius: 40px;
+                        overflow: hidden;
+                        background: #fff;
+                        color: #111;
+                        font-size: 90px;
+                        padding: 60px;
+                    "
+                >
+                    3D card tilt
+                </div>
+            </div>
+            <div
+                id="glass"
+                style="
+                    position: absolute;
+                    left: 120px;
+                    top: 900px;
+                    width: 840px;
+                    height: 300px;
+                    border-radius: 48px;
+                    background: rgba(255, 255, 255, 0.18);
+                    border: 2px solid rgba(255, 255, 255, 0.5);
+                    backdrop-filter: blur(24px);
+                    font-size: 80px;
+                    padding: 80px;
+                "
+            >
+                Glass card
+            </div>
+            <div
+                id="blend"
+                style="
+                    position: absolute;
+                    inset: 0;
+                    background: linear-gradient(120deg, #ff5f6d, #2255ff);
+                    mix-blend-mode: overlay;
+                    opacity: 0.7;
+                "
+            ></div>
+            <svg
+                id="svg"
+                style="position: absolute; left: 200px; top: 1300px; width: 680px; height: 200px; overflow: visible"
+                viewBox="0 0 680 200"
+            >
+                <path
+                    id="p"
+                    d="M10 150 C 200 -50 400 300 670 50"
+                    fill="none"
+                    stroke="#FFD84D"
+                    stroke-width="16"
+                    stroke-linecap="round"
+                    stroke-dasharray="900"
+                    stroke-dashoffset="900"
+                />
+            </svg>
+            <div
+                id="slide"
+                style="
+                    position: absolute;
+                    left: -600px;
+                    top: 1560px;
+                    font-size: 90px;
+                    font-weight: 700;
+                    filter: drop-shadow(0 10px 12px rgba(0, 0, 0, 0.6));
+                "
+            >
+                Left tween
+            </div>
+            <div
+                id="pip"
+                style="
+                    position: absolute;
+                    right: 60px;
+                    top: 1240px;
+                    width: 300px;
+                    height: 300px;
+                    border-radius: 50%;
+                    overflow: hidden;
+                    border: 10px solid #fff;
+                    box-shadow: 0 10px 40px #000;
+                "
+            >
+                <video
+                    id="v3"
+                    class="clip"
+                    src="footage/two.mp4"
+                    data-start="1"
+                    data-duration="2.5"
+                    data-track-index="0"
+                    muted
+                    playsinline
+                    data-playback-rate="0.5"
+                    data-media-start="0.4"
+                    style="width: 100%; height: 100%; object-fit: cover"
+                ></video>
+            </div>
+            <div
+                id="fade"
+                style="
+                    position: absolute;
+                    left: 100px;
+                    top: 1700px;
+                    width: 880px;
+                    height: 160px;
+                    overflow: hidden;
+                    -webkit-mask-image: linear-gradient(90deg, transparent, #000 20%, #000 80%, transparent);
+                "
+            >
+                <div id="tick" style="white-space: nowrap; font-size: 80px">
+                    ticker text runs along here and goes on and on for long
+                </div>
+            </div>
+        </div>
+        <script>
+            window.__timelines = window.__timelines || {};
+            const tl = gsap.timeline({ paused: true });
+            tl.fromTo(
+                "#w2",
+                { clipPath: "circle(0% at 50% 50%)" },
+                { clipPath: "circle(75% at 50% 50%)", duration: 0.7 },
+                2,
+            );
+            tl.fromTo(
+                "#card3",
+                { rotationY: -50, rotationX: 10, opacity: 0 },
+                { rotationY: 0, rotationX: 0, opacity: 1, duration: 1.2 },
+                0.2,
+            );
+            tl.fromTo("#glass", { y: 200, opacity: 0 }, { y: 0, opacity: 1, duration: 0.6 }, 0.8);
+            tl.to("#p", { strokeDashoffset: 0, duration: 1 }, 1);
+            tl.to("#slide", { left: 100, duration: 0.8, ease: "power2.out" }, 1.2);
+            tl.fromTo("#pip", { scale: 0 }, { scale: 1, duration: 0.5, ease: "back.out" }, 1);
+            tl.to("#tick", { x: -900, duration: 6, ease: "none" }, 0);
+            tl.to("#card3", { clipPath: "inset(0% 0% 100% 0% round 40px)", duration: 0.5 }, 4);
+            tl.fromTo(
+                "#w1",
+                { clipPath: "polygon(0% 0%,100% 0%,100% 100%,0% 100%)" },
+                { clipPath: "polygon(20% 0%,100% 10%,80% 100%,0% 90%)", duration: 1 },
+                0.5,
+            );
+            window.__timelines["main"] = tl;
+        </script>
+    </body>
+</html>

@@ -1,15 +1,126 @@
-<!doctype html><html><head><meta charset="utf-8"><script src="https://cdn.jsdelivr.net/npm/gsap@3.15.0/dist/gsap.min.js"></script>
-<style>*{margin:0;padding:0;box-sizing:border-box} html,body{width:540px;height:960px;overflow:hidden;background:#101820}
-#root{position:relative;width:540px;height:960px;overflow:hidden;color:#fff;font-family:Arial,sans-serif;background:#223} .clip{position:absolute;inset:0} #title{position:absolute;left:30px;top:30px;font-size:50px}</style></head><body>
-<div id="root" data-composition-id="main" data-start="0" data-duration="4" data-width="540" data-height="960">
-<video id="v1" class="clip" src="footage/one.mp4" data-start="0" data-duration="2" data-track-index="0" data-fade-out="0.5" data-volume="0.5" data-has-audio="true" playsinline style="width:100%;height:100%;object-fit:cover"></video>
-<div id="title">Outer title</div>
-<div id="early" class="clip" data-composition-id="card" data-composition-src="compositions/card.html" data-start="0.5" data-duration="1.5" data-track-index="1" style="top:200px;height:300px;bottom:auto"></div>
-<div id="late" class="clip" data-composition-id="other" data-composition-src="compositions/other.html" data-start="2" data-duration="2" data-track-index="2" style="top:520px;height:400px;bottom:auto"></div>
-<div class="shade" style="position:absolute;inset:0;z-index:2;background:rgba(0,0,0,.4)"></div>
-<!-- no position of its own: HyperFrames gives it one, which puts it above the shade -->
-<div id="bare" data-composition-id="words" data-composition-src="compositions/words.html" data-start="0" data-duration="4" data-track-index="6" style="z-index:5"></div>
-<audio id="tone" src="footage/tone.wav" data-start="0.25" data-duration="3.5" data-track-index="3" data-volume="0.8"></audio>
-<audio id="loop" src="footage/beep.wav" data-start="1" data-duration="2.5" data-track-index="4" data-volume="0.4" data-fade-in="0.4" loop data-automation="{&quot;version&quot;:1,&quot;lanes&quot;:[{&quot;target&quot;:&quot;volume&quot;,&quot;points&quot;:[{&quot;t&quot;:0.3,&quot;v&quot;:1},{&quot;t&quot;:0.8,&quot;v&quot;:0.2},{&quot;t&quot;:1.6,&quot;v&quot;:0.2},{&quot;t&quot;:2,&quot;v&quot;:1.4}]}]}"></audio>
-<audio id="fast" src="footage/tone.wav" data-start="2.5" data-duration="1" data-media-start="1" data-playback-rate="1.5" data-track-index="5" data-volume="0.3"></audio></div>
-<script>window.__timelines=window.__timelines||{};const tl=gsap.timeline({paused:true});tl.from("#title",{x:-400,duration:.6},.2);tl.to("#tone",{volume:.1,duration:.5},1.5);tl.to("#tone",{volume:.6,duration:.5},2.8);window.__timelines["main"]=tl;</script></body></html>
+<!doctype html>
+<html>
+    <head>
+        <meta charset="utf-8" />
+        <script src="https://cdn.jsdelivr.net/npm/gsap@3.15.0/dist/gsap.min.js"></script>
+        <style>
+            * {
+                margin: 0;
+                padding: 0;
+                box-sizing: border-box;
+            }
+            html,
+            body {
+                width: 540px;
+                height: 960px;
+                overflow: hidden;
+                background: #101820;
+            }
+            #root {
+                position: relative;
+                width: 540px;
+                height: 960px;
+                overflow: hidden;
+                color: #fff;
+                font-family: Arial, sans-serif;
+                background: #223;
+            }
+            .clip {
+                position: absolute;
+                inset: 0;
+            }
+            #title {
+                position: absolute;
+                left: 30px;
+                top: 30px;
+                font-size: 50px;
+            }
+        </style>
+    </head>
+    <body>
+        <div id="root" data-composition-id="main" data-start="0" data-duration="4" data-width="540" data-height="960">
+            <video
+                id="v1"
+                class="clip"
+                src="footage/one.mp4"
+                data-start="0"
+                data-duration="2"
+                data-track-index="0"
+                data-fade-out="0.5"
+                data-volume="0.5"
+                data-has-audio="true"
+                playsinline
+                style="width: 100%; height: 100%; object-fit: cover"
+            ></video>
+            <div id="title">Outer title</div>
+            <div
+                id="early"
+                class="clip"
+                data-composition-id="card"
+                data-composition-src="compositions/card.html"
+                data-start="0.5"
+                data-duration="1.5"
+                data-track-index="1"
+                style="top: 200px; height: 300px; bottom: auto"
+            ></div>
+            <div
+                id="late"
+                class="clip"
+                data-composition-id="other"
+                data-composition-src="compositions/other.html"
+                data-start="2"
+                data-duration="2"
+                data-track-index="2"
+                style="top: 520px; height: 400px; bottom: auto"
+            ></div>
+            <div class="shade" style="position: absolute; inset: 0; z-index: 2; background: rgba(0, 0, 0, 0.4)"></div>
+            <!-- no position of its own: HyperFrames gives it one, which puts it above the shade -->
+            <div
+                id="bare"
+                data-composition-id="words"
+                data-composition-src="compositions/words.html"
+                data-start="0"
+                data-duration="4"
+                data-track-index="6"
+                style="z-index: 5"
+            ></div>
+            <audio
+                id="tone"
+                src="footage/tone.wav"
+                data-start="0.25"
+                data-duration="3.5"
+                data-track-index="3"
+                data-volume="0.8"
+            ></audio>
+            <audio
+                id="loop"
+                src="footage/beep.wav"
+                data-start="1"
+                data-duration="2.5"
+                data-track-index="4"
+                data-volume="0.4"
+                data-fade-in="0.4"
+                loop
+                data-automation='{"version":1,"lanes":[{"target":"volume","points":[{"t":0.3,"v":1},{"t":0.8,"v":0.2},{"t":1.6,"v":0.2},{"t":2,"v":1.4}]}]}'
+            ></audio>
+            <audio
+                id="fast"
+                src="footage/tone.wav"
+                data-start="2.5"
+                data-duration="1"
+                data-media-start="1"
+                data-playback-rate="1.5"
+                data-track-index="5"
+                data-volume="0.3"
+            ></audio>
+        </div>
+        <script>
+            window.__timelines = window.__timelines || {};
+            const tl = gsap.timeline({ paused: true });
+            tl.from("#title", { x: -400, duration: 0.6 }, 0.2);
+            tl.to("#tone", { volume: 0.1, duration: 0.5 }, 1.5);
+            tl.to("#tone", { volume: 0.6, duration: 0.5 }, 2.8);
+            window.__timelines["main"] = tl;
+        </script>
+    </body>
+</html>

@@ -9,98 +9,177 @@ import { unsupported } from "../src/features.js";
 import { frames, hasSound, loudness, similarity, workspace } from "./tools.js";
 
 let work;
-before(() => { work = workspace(); });
+before(() => {
+    work = workspace();
+});
 after(() => rmSync(work, { recursive: true, force: true }));
 
 function page(name, body, { duration = 0.2, files = {} } = {}) {
-  const dir = join(work, name);
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, "index.html"), `<!doctype html><html><head><style>body{margin:0}#root{position:relative;width:320px;height:240px;background:#123}</style></head><body>
-    <div id="root" data-composition-id="main" data-start="0" data-duration="${duration}" data-width="320" data-height="240">${body}</div></body></html>`);
-  for (const [file, text] of Object.entries(files)) writeFileSync(join(dir, file), text);
-  return dir;
+    const dir = join(work, name);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(
+        join(dir, "index.html"),
+        `<!doctype html><html><head><style>body{margin:0}#root{position:relative;width:320px;height:240px;background:#123}</style></head><body>
+    <div id="root" data-composition-id="main" data-start="0" data-duration="${duration}" data-width="320" data-height="240">${body}</div></body></html>`,
+    );
+    for (const [file, text] of Object.entries(files)) writeFileSync(join(dir, file), text);
+    return dir;
 }
 
 // The parts of each page with the most going on.
-for (const [name, start, end, fps, count] of [["layers", 1.8, 2.8, "30", 30], ["effects", 1.8, 2.8, "30", 30], ["odd", 1.2, 2.2, "30", 30], ["layers", 0.5, 1.5, "25", 25], ["nested", 1, 3, "30000/1001", 60]]) {
-  test(`${name} at ${fps} frames a second looks like Chrome's own frames`, async () => {
-    const part = { dir: join(work, name), start, end, fps, quality: "standard" };
-    const tag = `${name}-${fps.replace("/", "_")}`, ours = join(work, `${tag}.mp4`), chrome = join(work, `${tag}-chrome.mp4`);
-    const report = await render({ ...part, output: ours });
-    const reference = await render({ ...part, output: chrome, reference: true });
-    assert.equal(report.renderer, "vilo-render");
-    assert.equal(report.frames, count);
-    assert.equal(frames(ours), count);
-    assert.equal(reference.full_page_frames, count);
-    const like = similarity(ours, chrome);
-    console.log(tag, JSON.stringify({ ...like, captures: report.chrome_captures, whole: report.full_page_frames }));
-    assert.ok(like.worst > 0.95, `worst frame ${like.worst}`);
-    if (name === "layers") assert.ok(report.full_page_frames < count, "no frame was built from layers");
-    if (name === "nested") { assert.equal(report.sound_clips, 4); assert.ok(hasSound(ours) && loudness(ours) > -40); }
-  });
+for (const [name, start, end, fps, count] of [
+    ["layers", 1.8, 2.8, "30", 30],
+    ["effects", 1.8, 2.8, "30", 30],
+    ["odd", 1.2, 2.2, "30", 30],
+    ["layers", 0.5, 1.5, "25", 25],
+    ["nested", 1, 3, "30000/1001", 60],
+]) {
+    test(`${name} at ${fps} frames a second looks like Chrome's own frames`, async () => {
+        const part = { dir: join(work, name), start, end, fps, quality: "standard" };
+        const tag = `${name}-${fps.replace("/", "_")}`,
+            ours = join(work, `${tag}.mp4`),
+            chrome = join(work, `${tag}-chrome.mp4`);
+        const report = await render({ ...part, output: ours });
+        const reference = await render({ ...part, output: chrome, reference: true });
+        assert.equal(report.renderer, "vilo-render");
+        assert.equal(report.frames, count);
+        assert.equal(frames(ours), count);
+        assert.equal(reference.full_page_frames, count);
+        const like = similarity(ours, chrome);
+        console.log(tag, JSON.stringify({ ...like, captures: report.chrome_captures, whole: report.full_page_frames }));
+        assert.ok(like.worst > 0.95, `worst frame ${like.worst}`);
+        if (name === "layers") assert.ok(report.full_page_frames < count, "no frame was built from layers");
+        if (name === "nested") {
+            assert.equal(report.sound_clips, 4);
+            assert.ok(hasSound(ours) && loudness(ours) > -40);
+        }
+    });
 }
 
 test("missing footage and sound are named, or stop the render when asked", async () => {
-  const dir = page("missing", '<video class="clip" src="none.mp4" data-start="0" data-duration="0.2" muted></video><audio src="gone.wav" data-start="0" data-duration="0.2"></audio>');
-  const output = join(work, "missing.mp4"), report = await render({ dir, output });
-  assert.equal(report.frames, 6);
-  for (const file of ["none.mp4", "gone.wav"]) assert.ok(report.notes.some((n) => n.includes(file)), report.notes.join("; "));
-  rmSync(output);
-  await assert.rejects(render({ dir, output, bestEffort: false }), /none\.mp4/);
-  assert.ok(!existsSync(output));
+    const dir = page(
+        "missing",
+        '<video class="clip" src="none.mp4" data-start="0" data-duration="0.2" muted></video><audio src="gone.wav" data-start="0" data-duration="0.2"></audio>',
+    );
+    const output = join(work, "missing.mp4"),
+        report = await render({ dir, output });
+    assert.equal(report.frames, 6);
+    for (const file of ["none.mp4", "gone.wav"])
+        assert.ok(
+            report.notes.some((n) => n.includes(file)),
+            report.notes.join("; "),
+        );
+    rmSync(output);
+    await assert.rejects(render({ dir, output, bestEffort: false }), /none\.mp4/);
+    assert.ok(!existsSync(output));
 });
 
 test("a page part that is missing stops the render", async () => {
-  const dir = page("no-part", '<div data-composition-id="x" data-composition-src="parts/x.html" data-start="0" data-duration="0.2"></div>');
-  await assert.rejects(render({ dir, output: join(work, "no-part.mp4") }), /parts\/x\.html.*missing/);
+    const dir = page(
+        "no-part",
+        '<div data-composition-id="x" data-composition-src="parts/x.html" data-start="0" data-duration="0.2"></div>',
+    );
+    await assert.rejects(render({ dir, output: join(work, "no-part.mp4") }), /parts\/x\.html.*missing/);
 });
 
 test("what the engine cannot do goes to HyperFrames, with the same options, or is refused", async () => {
-  const dir = page("variables", '<b data-var-text="title"></b>'), output = join(work, "handed.mp4"), bin = join(dir, "node_modules/.bin");
-  await assert.rejects(render({ dir, output, fallback: false }), /page variables/);
-  mkdirSync(bin, { recursive: true });
-  writeFileSync(join(bin, "hyperframes"), '#!/bin/sh\nprintf "%s\\n" "$@" > "$(dirname "$0")/words"\n', { mode: 0o755 });
-  const words = () => readFileSync(join(bin, "words"), "utf8").trim().split("\n");
-  const byPage = await render({ dir, output, fps: 60, quality: "high" });
-  assert.equal(byPage.renderer, "hyperframes");
-  assert.match(byPage.notes[0], /page variables/);
-  assert.deepEqual(words().slice(0, 1), ["render"]);
-  for (const w of ["--fps=60", "--quality=high", `--output=${output}`]) assert.ok(words().includes(w), words().join(" "));
-  const byOption = await render({ dir: page("variables", ""), output: join(work, "x.gif"), format: "gif", gifLoop: 2 });
-  assert.match(byOption.notes[0], /--format/);
-  assert.ok(words().includes("--gif-loop=2"));
+    const dir = page("variables", '<b data-var-text="title"></b>'),
+        output = join(work, "handed.mp4"),
+        bin = join(dir, "node_modules/.bin");
+    await assert.rejects(render({ dir, output, fallback: false }), /page variables/);
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, "hyperframes"), '#!/bin/sh\nprintf "%s\\n" "$@" > "$(dirname "$0")/words"\n', {
+        mode: 0o755,
+    });
+    const words = () => readFileSync(join(bin, "words"), "utf8").trim().split("\n");
+    const byPage = await render({ dir, output, fps: 60, quality: "high" });
+    assert.equal(byPage.renderer, "hyperframes");
+    assert.match(byPage.notes[0], /page variables/);
+    assert.deepEqual(words().slice(0, 1), ["render"]);
+    for (const w of ["--fps=60", "--quality=high", `--output=${output}`])
+        assert.ok(words().includes(w), words().join(" "));
+    const byOption = await render({
+        dir: page("variables", ""),
+        output: join(work, "x.gif"),
+        format: "gif",
+        gifLoop: 2,
+    });
+    assert.match(byOption.notes[0], /--format/);
+    assert.ok(words().includes("--gif-loop=2"));
 });
 
 test("every feature the engine lacks is noticed", () => {
-  const seen = (html) => unsupported([html], work).length;
-  for (const html of ['<audio data-fx-chain="[]">', "<audio data-automation='{}'>", `<audio data-automation='{"version":1,"lanes":[{"target":"volume","points":[{"t":0,"v":1,"curve":0.5}]}]}'>`, `<audio data-automation='{"version":1,"lanes":[{"target":"fx.a.gain","points":[{"t":0,"v":1}]}]}'>`, "<div data-hidden>", '<div data-motion-blur="on">', '<div data-lottie-src="a.json">', '<html data-composition-variables="[]">',
-    '<div data-start="intro + 0.5">', '<div data-start="0" data-playback-rate="1:2">', '<img src="a.gif">', '<video src="https://example.com/a.mp4">', "<script>requestAnimationFrame(draw)</script>", "<script>window.__hyperframes.getVariables()</script>"]) assert.ok(seen(html), html);
-  for (const html of ['<div data-start="0" data-duration=" 1.5 " data-track-index="1">', "<!-- <div data-hidden> -->", '<audio data-automation="{&quot;version&quot;:1,&quot;lanes&quot;:[{&quot;target&quot;:&quot;volume&quot;,&quot;points&quot;:[{&quot;t&quot;:0,&quot;v&quot;:0.5}]}]}">', "<script>tl.to('#a', { x: 1 })</script>", '<div data-hidden-note="x">']) assert.equal(seen(html), 0, html);
+    const seen = (html) => unsupported([html], work).length;
+    for (const html of [
+        '<audio data-fx-chain="[]">',
+        "<audio data-automation='{}'>",
+        `<audio data-automation='{"version":1,"lanes":[{"target":"volume","points":[{"t":0,"v":1,"curve":0.5}]}]}'>`,
+        `<audio data-automation='{"version":1,"lanes":[{"target":"fx.a.gain","points":[{"t":0,"v":1}]}]}'>`,
+        "<div data-hidden>",
+        '<div data-motion-blur="on">',
+        '<div data-lottie-src="a.json">',
+        '<html data-composition-variables="[]">',
+        '<div data-start="intro + 0.5">',
+        '<div data-start="0" data-playback-rate="1:2">',
+        '<img src="a.gif">',
+        '<video src="https://example.com/a.mp4">',
+        "<script>requestAnimationFrame(draw)</script>",
+        "<script>window.__hyperframes.getVariables()</script>",
+    ])
+        assert.ok(seen(html), html);
+    for (const html of [
+        '<div data-start="0" data-duration=" 1.5 " data-track-index="1">',
+        "<!-- <div data-hidden> -->",
+        '<audio data-automation="{&quot;version&quot;:1,&quot;lanes&quot;:[{&quot;target&quot;:&quot;volume&quot;,&quot;points&quot;:[{&quot;t&quot;:0,&quot;v&quot;:0.5}]}]}">',
+        "<script>tl.to('#a', { x: 1 })</script>",
+        '<div data-hidden-note="x">',
+    ])
+        assert.equal(seen(html), 0, html);
 });
 
 test("command words and library options are the same thing", () => {
-  const o = fromArguments(["render", "film", "-o", "a.mp4", "-f", "24", "--no-best-effort", "--video-bitrate=8M"]);
-  assert.deepEqual(o, { dir: "film", output: "a.mp4", fps: "24", bestEffort: false, videoBitrate: "8M" });
-  assert.deepEqual(toArguments(o), ["render", "film", "--output=a.mp4", "--fps=24", "--no-best-effort", "--video-bitrate=8M"]);
-  assert.deepEqual(needsHyperframes(o), []);
-  assert.throws(() => fromArguments(["render", "--sparkle"]), /sparkle/);
-  assert.throws(() => needsHyperframes({ sparkle: 1 }), /sparkle/);
+    const o = fromArguments(["render", "film", "-o", "a.mp4", "-f", "24", "--no-best-effort", "--video-bitrate=8M"]);
+    assert.deepEqual(o, { dir: "film", output: "a.mp4", fps: "24", bestEffort: false, videoBitrate: "8M" });
+    assert.deepEqual(toArguments(o), [
+        "render",
+        "film",
+        "--output=a.mp4",
+        "--fps=24",
+        "--no-best-effort",
+        "--video-bitrate=8M",
+    ]);
+    assert.deepEqual(needsHyperframes(o), []);
+    assert.throws(() => fromArguments(["render", "--sparkle"]), /sparkle/);
+    assert.throws(() => needsHyperframes({ sparkle: 1 }), /sparkle/);
 });
 
 test("wrong values are refused before anything starts", async () => {
-  const good = { dir: join(work, "layers"), output: join(work, "never.mp4") };
-  for (const [bad, message] of [[{ dir: work }, /no index\.html/], [{ fps: 29.97 }, /30000\/1001/], [{ start: "x" }, /--start/], [{ start: 3, end: 2 }, /--end/], [{ quality: "best" }, /--quality/], [{ crf: 18, videoBitrate: "8M" }, /together/], [{ workers: 0 }, /--workers/]])
-    await assert.rejects(render({ ...good, ...bad }), message);
-  assert.ok(!existsSync(good.output));
+    const good = { dir: join(work, "layers"), output: join(work, "never.mp4") };
+    for (const [bad, message] of [
+        [{ dir: work }, /no index\.html/],
+        [{ fps: 29.97 }, /30000\/1001/],
+        [{ start: "x" }, /--start/],
+        [{ start: 3, end: 2 }, /--end/],
+        [{ quality: "best" }, /--quality/],
+        [{ crf: 18, videoBitrate: "8M" }, /together/],
+        [{ workers: 0 }, /--workers/],
+    ])
+        await assert.rejects(render({ ...good, ...bad }), message);
+    assert.ok(!existsSync(good.output));
 });
 
 test("the default file name, encoder limits and stopping", async () => {
-  const dir = page("small", "<b>hello</b>", { duration: 2 });
-  const report = await render({ dir, keyframeInterval: 0.5, videoBitrate: "300k", maxBitrate: "400k" });
-  assert.match(report.output, /small\/renders\/small_\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d\.mp4$/);
-  assert.equal(frames(report.output), 60);
-  assert.equal(hasSound(report.output), false);
-  const stop = new AbortController();
-  await assert.rejects(render({ dir, output: join(work, "stopped.mp4"), signal: stop.signal, onProgress: () => stop.abort() }));
-  assert.deepEqual(readdirSync(work).filter((f) => f.startsWith("stopped")), []);
+    const dir = page("small", "<b>hello</b>", { duration: 2 });
+    const report = await render({ dir, keyframeInterval: 0.5, videoBitrate: "300k", maxBitrate: "400k" });
+    assert.match(report.output, /small\/renders\/small_\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d\.mp4$/);
+    assert.equal(frames(report.output), 60);
+    assert.equal(hasSound(report.output), false);
+    const stop = new AbortController();
+    await assert.rejects(
+        render({ dir, output: join(work, "stopped.mp4"), signal: stop.signal, onProgress: () => stop.abort() }),
+    );
+    assert.deepEqual(
+        readdirSync(work).filter((f) => f.startsWith("stopped")),
+        [],
+    );
 });

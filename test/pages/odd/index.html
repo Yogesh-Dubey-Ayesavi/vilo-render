@@ -1,12 +1,182 @@
-<!doctype html><html><head><meta charset="utf-8"><script src="https://cdn.jsdelivr.net/npm/gsap@3.15.0/dist/gsap.min.js"></script>
-<style>*{margin:0;padding:0;box-sizing:border-box} html,body{width:1080px;height:1920px;overflow:hidden;background:#101820} #root{position:relative;width:1080px;height:1920px;overflow:hidden;font-family:Outfit,sans-serif;color:#fff} .v{position:absolute;inset:0;overflow:hidden} .v video{width:100%;height:100%;object-fit:cover} @keyframes sp{to{transform:rotate(360deg)}} .spin{animation:sp 1s linear infinite}</style></head><body>
-<div id="root" data-composition-id="main" data-start="0" data-duration="4" data-width="1080" data-height="1920">
-<div class="v" id="w1" style="filter:contrast(1.2) sepia(.3)"><video id="v1" class="clip" src="footage/one.mp4" data-start="0" data-duration="2.6" data-track-index="0" muted playsinline ></video></div>
-<div id="flip" style="position:absolute;left:240px;top:300px;width:600px;height:400px;transform-style:preserve-3d"><div style="position:absolute;inset:0;background:#0F4C4A;backface-visibility:hidden;font-size:80px">Front</div><div style="position:absolute;inset:0;background:#F2785C;transform:rotateY(180deg);backface-visibility:hidden;font-size:80px">Back</div></div>
-<div id="type" style="position:absolute;left:90px;top:900px;font-size:80px;font-family:monospace"></div>
-<div class="spin" style="position:absolute;left:800px;top:1200px;width:120px;height:120px;border:16px solid #fff;border-top-color:#F2785C;border-radius:50%"></div>
-<div id="cont" class="clip" data-start="1" data-duration="2" data-track-index="3" style="position:absolute;left:100px;top:1300px;width:600px;height:500px;background:#223;border-radius:30px;overflow:hidden"><video id="v2" class="clip" src="footage/two.mp4" data-start="1" data-duration="2" data-track-index="0" muted playsinline style="width:100%;height:100%;object-fit:contain;border-radius:12px"></video></div>
-<canvas id="cv" width="300" height="200" style="position:absolute;left:700px;top:1600px"></canvas></div>
-<script>window.__timelines=window.__timelines||{};const tl=gsap.timeline({paused:true});
-tl.to("#flip",{rotationY:180,transformPerspective:1000,duration:1},1);const s="typed letter by letter";tl.to({k:0},{k:s.length,duration:2,ease:"none",onUpdate(){document.querySelector("#type").textContent=s.slice(0,Math.floor(this.targets()[0].k))}},.3);
-const c=document.querySelector("#cv").getContext("2d"),q={r:0};tl.to(q,{r:90,duration:4,onUpdate(){c.clearRect(0,0,300,200);c.fillStyle="#FFD84D";c.beginPath();c.arc(150,100,q.r,0,7);c.fill()}},0);tl.to("#cont",{width:900,height:300,duration:.6},2);window.__timelines["main"]=tl;</script></body></html>
+<!doctype html>
+<html>
+    <head>
+        <meta charset="utf-8" />
+        <script src="https://cdn.jsdelivr.net/npm/gsap@3.15.0/dist/gsap.min.js"></script>
+        <style>
+            * {
+                margin: 0;
+                padding: 0;
+                box-sizing: border-box;
+            }
+            html,
+            body {
+                width: 1080px;
+                height: 1920px;
+                overflow: hidden;
+                background: #101820;
+            }
+            #root {
+                position: relative;
+                width: 1080px;
+                height: 1920px;
+                overflow: hidden;
+                font-family: Outfit, sans-serif;
+                color: #fff;
+            }
+            .v {
+                position: absolute;
+                inset: 0;
+                overflow: hidden;
+            }
+            .v video {
+                width: 100%;
+                height: 100%;
+                object-fit: cover;
+            }
+            @keyframes sp {
+                to {
+                    transform: rotate(360deg);
+                }
+            }
+            .spin {
+                animation: sp 1s linear infinite;
+            }
+        </style>
+    </head>
+    <body>
+        <div id="root" data-composition-id="main" data-start="0" data-duration="4" data-width="1080" data-height="1920">
+            <div class="v" id="w1" style="filter: contrast(1.2) sepia(0.3)">
+                <video
+                    id="v1"
+                    class="clip"
+                    src="footage/one.mp4"
+                    data-start="0"
+                    data-duration="2.6"
+                    data-track-index="0"
+                    muted
+                    playsinline
+                ></video>
+            </div>
+            <div
+                id="flip"
+                style="
+                    position: absolute;
+                    left: 240px;
+                    top: 300px;
+                    width: 600px;
+                    height: 400px;
+                    transform-style: preserve-3d;
+                "
+            >
+                <div
+                    style="
+                        position: absolute;
+                        inset: 0;
+                        background: #0f4c4a;
+                        backface-visibility: hidden;
+                        font-size: 80px;
+                    "
+                >
+                    Front
+                </div>
+                <div
+                    style="
+                        position: absolute;
+                        inset: 0;
+                        background: #f2785c;
+                        transform: rotateY(180deg);
+                        backface-visibility: hidden;
+                        font-size: 80px;
+                    "
+                >
+                    Back
+                </div>
+            </div>
+            <div
+                id="type"
+                style="position: absolute; left: 90px; top: 900px; font-size: 80px; font-family: monospace"
+            ></div>
+            <div
+                class="spin"
+                style="
+                    position: absolute;
+                    left: 800px;
+                    top: 1200px;
+                    width: 120px;
+                    height: 120px;
+                    border: 16px solid #fff;
+                    border-top-color: #f2785c;
+                    border-radius: 50%;
+                "
+            ></div>
+            <div
+                id="cont"
+                class="clip"
+                data-start="1"
+                data-duration="2"
+                data-track-index="3"
+                style="
+                    position: absolute;
+                    left: 100px;
+                    top: 1300px;
+                    width: 600px;
+                    height: 500px;
+                    background: #223;
+                    border-radius: 30px;
+                    overflow: hidden;
+                "
+            >
+                <video
+                    id="v2"
+                    class="clip"
+                    src="footage/two.mp4"
+                    data-start="1"
+                    data-duration="2"
+                    data-track-index="0"
+                    muted
+                    playsinline
+                    style="width: 100%; height: 100%; object-fit: contain; border-radius: 12px"
+                ></video>
+            </div>
+            <canvas id="cv" width="300" height="200" style="position: absolute; left: 700px; top: 1600px"></canvas>
+        </div>
+        <script>
+            window.__timelines = window.__timelines || {};
+            const tl = gsap.timeline({ paused: true });
+            tl.to("#flip", { rotationY: 180, transformPerspective: 1000, duration: 1 }, 1);
+            const s = "typed letter by letter";
+            tl.to(
+                { k: 0 },
+                {
+                    k: s.length,
+                    duration: 2,
+                    ease: "none",
+                    onUpdate() {
+                        document.querySelector("#type").textContent = s.slice(0, Math.floor(this.targets()[0].k));
+                    },
+                },
+                0.3,
+            );
+            const c = document.querySelector("#cv").getContext("2d"),
+                q = { r: 0 };
+            tl.to(
+                q,
+                {
+                    r: 90,
+                    duration: 4,
+                    onUpdate() {
+                        c.clearRect(0, 0, 300, 200);
+                        c.fillStyle = "#FFD84D";
+                        c.beginPath();
+                        c.arc(150, 100, q.r, 0, 7);
+                        c.fill();
+                    },
+                },
+                0,
+            );
+            tl.to("#cont", { width: 900, height: 300, duration: 0.6 }, 2);
+            window.__timelines["main"] = tl;
+        </script>
+    </body>
+</html>

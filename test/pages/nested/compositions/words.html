@@ -1,12 +1,28 @@
 <template>
-  <div id="root" data-composition-id="words" data-width="540" data-height="960" data-duration="4">
-    <style>#root { position: absolute; inset: 0; } #line { position: absolute; left: 0; right: 0; bottom: 60px; text-align: center; font: 700 80px Arial, sans-serif; color: #fff; }</style>
-    <div id="line">Bright words</div>
-    <script>
-      const tl = gsap.timeline({ paused: true });
-      tl.from("#line", { opacity: 0, duration: 0.2 }, 0.1);
-      window.__timelines = window.__timelines || {};
-      window.__timelines["words"] = tl;
-    </script>
-  </div>
+    <div id="root" data-composition-id="words" data-width="540" data-height="960" data-duration="4">
+        <style>
+            #root {
+                position: absolute;
+                inset: 0;
+            }
+            #line {
+                position: absolute;
+                left: 0;
+                right: 0;
+                bottom: 60px;
+                text-align: center;
+                font:
+                    700 80px Arial,
+                    sans-serif;
+                color: #fff;
+            }
+        </style>
+        <div id="line">Bright words</div>
+        <script>
+            const tl = gsap.timeline({ paused: true });
+            tl.from("#line", { opacity: 0, duration: 0.2 }, 0.1);
+            window.__timelines = window.__timelines || {};
+            window.__timelines["words"] = tl;
+        </script>
+    </div>
 </template>
