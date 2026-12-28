@@ -434,7 +434,7 @@ async function work(opt, mark, note, notes, cleanup) {
         for (const f of fullFrames) (why[reasons[f]] ||= []).push(f);
         for (const [r, l] of Object.entries(why))
             note(`full-page Chrome frames ${l[0]}-${l[l.length - 1]} (${l.length} frames): ${r}`);
-        let lastKey = null;
+        let last = Buffer.alloc(0);
         for (let c = 0; c < fullFrames.length; c += 60) {
             // in groups, so few footage pictures exist at a time
             const group = fullFrames.slice(c, c + 60),
@@ -450,17 +450,15 @@ async function work(opt, mark, note, notes, cleanup) {
                     const file = have[v]?.get(need[v].get(f));
                     if (file) src[v] = "/__tmp/" + file;
                 }
-                const key = sc.lines[f] && !sc.bad[f] ? sc.lines[f] + JSON.stringify(src) : null;
-                if (key && key === lastKey) {
-                    full.set(f, full.get(f - 1));
-                    continue;
-                }
-                lastKey = key;
                 await page.evaluate((f, s) => window.__layers.whole(f, s), f, src);
-                const id = save(await shot(frame)),
-                    p = picLines.length;
-                picLines[p] = `pic ${p} ${w} ${h} 1 ${id} 0 0 0 0 ${w} ${h}`;
-                full.set(f, p);
+                const png = await shot(frame);
+                // Only the screenshots can say that nothing moved: these frames are here because the layers are not trusted.
+                if (!png.equals(last)) {
+                    const p = picLines.length;
+                    picLines[p] = `pic ${p} ${w} ${h} 1 ${save(png)} 0 0 0 0 ${w} ${h}`;
+                    last = png;
+                }
+                full.set(f, picLines.length - 1);
             }
             for (const v in have) for (const file of have[v].values()) rmSync(join(tmp, file), { force: true });
         }
