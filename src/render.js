@@ -5,6 +5,7 @@
 // 5. Chrome closes, and the native program puts the layers over the footage and encodes the picture.
 // 6. FFmpeg mixes the page's sound meanwhile, and joins both into the MP4.
 // What the engine cannot do is found in steps 0 and 1, and the whole render goes to HyperFrames instead.
+import { createHash } from "node:crypto";
 import {
     existsSync,
     mkdirSync,
@@ -15,7 +16,7 @@ import {
     rmSync,
     writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { availableParallelism, tmpdir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import puppeteer from "puppeteer-core";
@@ -187,20 +188,25 @@ async function work(opt, mark, note, notes, cleanup) {
         height: +(/data-height="(\d+)"/.exec(html)?.[1] || 1920),
         deviceScaleFactor: 1,
     };
-    const browser = await launch(opt.chrome || findChrome(), viewport);
-    let open = true;
+    const browsers = [];
+    const openChrome = async () => {
+        const browser = await launch(opt.chrome || findChrome(), viewport);
+        browsers.push(browser);
+        return browser;
+    };
     const closeChrome = async () => {
-        if (!open) return;
-        open = false;
-        await browser.close().catch(() => {});
-        try {
-            browser.process()?.kill("SIGKILL");
-        } catch {
-            /* already gone */
+        for (const browser of browsers.splice(0)) {
+            await browser.close().catch(() => {});
+            try {
+                browser.process()?.kill("SIGKILL");
+            } catch {
+                /* already gone */
+            }
         }
     };
     cleanup.push(closeChrome);
     signal?.addEventListener("abort", closeChrome, { once: true });
+    const browser = await openChrome();
     signal?.throwIfAborted();
     const whole = await assemble(html, project, browser, server.address),
         unable = unsupported(whole.sources, project);
@@ -210,29 +216,33 @@ async function work(opt, mark, note, notes, cleanup) {
     const top = /<head[^>]*>/i.test(html) ? /<head[^>]*>/i : /^\s*(<!doctype[^>]*>)?\s*(<html[^>]*>)?/i;
     html = html.replace(top, (tag) => tag + "<style>html,body,*{text-rendering:geometricPrecision}</style>");
     server.show(html);
-    const page = await browser.newPage();
-    page.on("pageerror", (e) => note("page error: " + String(e.message || e).slice(0, 200)));
-    await page.goto(server.address, { waitUntil: "load", timeout: opt.pageTimeout });
-    if (html.includes("__timelines"))
-        await page
-            .waitForFunction("window.__timelines && Object.keys(window.__timelines).length > 0", {
-                timeout: opt.timelineTimeout,
-            })
-            .catch(() => {
-                throw new Error(
-                    "the page's timeline did not appear. Check its scripts" +
-                        [...notes]
-                            .filter((t) => t.startsWith("page error"))
-                            .map((t) => "; " + t)
-                            .join(""),
-                );
-            });
-    await page.evaluate(async () => {
-        for (const i of document.images) i.loading = "eager";
-        await document.fonts.ready;
-        await Promise.all([...document.images].map((i) => i.decode().catch(() => {})));
-    });
-    await page.addScriptTag({ path: PAGE_SCRIPT });
+    const openPage = async (browser) => {
+        const page = await browser.newPage();
+        page.on("pageerror", (e) => note("page error: " + String(e.message || e).slice(0, 200)));
+        await page.goto(server.address, { waitUntil: "load", timeout: opt.pageTimeout });
+        if (html.includes("__timelines"))
+            await page
+                .waitForFunction("window.__timelines && Object.keys(window.__timelines).length > 0", {
+                    timeout: opt.timelineTimeout,
+                })
+                .catch(() => {
+                    throw new Error(
+                        "the page's timeline did not appear. Check its scripts" +
+                            [...notes]
+                                .filter((t) => t.startsWith("page error"))
+                                .map((t) => "; " + t)
+                                .join(""),
+                    );
+                });
+        await page.evaluate(async () => {
+            for (const i of document.images) i.loading = "eager";
+            await document.fonts.ready;
+            await Promise.all([...document.images].map((i) => i.decode().catch(() => {})));
+        });
+        await page.addScriptTag({ path: PAGE_SCRIPT });
+        return page;
+    };
+    const page = await openPage(browser);
     const info = await page.evaluate(() => window.__layers.begin()),
         { w, h } = info;
     if (w !== viewport.width || h !== viewport.height)
@@ -279,9 +289,9 @@ async function work(opt, mark, note, notes, cleanup) {
         picLines = [];
     let captures = 0;
     const frame = { x: 0, y: 0, width: w, height: h };
-    const shot = async (clip) => {
+    const shot = async (clip, from = cdp) => {
         captures++;
-        const r = await cdp.send("Page.captureScreenshot", {
+        const r = await from.send("Page.captureScreenshot", {
             format: "png",
             optimizeForSpeed: true,
             clip: { ...clip, scale: 1 },
@@ -502,7 +512,8 @@ async function work(opt, mark, note, notes, cleanup) {
         for (const f of fullFrames) (why[reasons[f]] ||= []).push(f);
         for (const [r, l] of Object.entries(why))
             if (r !== WHOLE) note(`full-page Chrome frames ${l[0]}-${l[l.length - 1]} (${l.length} frames): ${r}`);
-        let last = Buffer.alloc(0);
+        const views = [{ page, cdp }, ...(await helpers(fullFrames.length))];
+        let last = "";
         for (let c = 0; c < fullFrames.length; c += 60) {
             // in groups, so few footage pictures exist at a time
             const group = fullFrames.slice(c, c + 60),
@@ -512,25 +523,53 @@ async function work(opt, mark, note, notes, cleanup) {
                     (need[q.i] ||= new Map()).set(f, q.t);
             const have = {}; // video -> time -> picture
             for (const v in need) if (meta[v].file) have[v] = await pictures(v, need[v], c);
+            const taken = new Map(); // frame -> its file and what is in it
+            await Promise.all(
+                views.map(async (view, i) => {
+                    const size = Math.ceil(group.length / views.length);
+                    for (const f of group.slice(i * size, (i + 1) * size)) {
+                        const src = {};
+                        for (const v in need) {
+                            const file = have[v]?.get(need[v].get(f));
+                            if (file) src[v] = "/__tmp/" + file;
+                        }
+                        await view.page.evaluate((f, s) => window.__layers.whole(f, s), f, src);
+                        const png = await shot(frame, view.cdp),
+                            file = join(tmp, `f${f}.png`);
+                        writeFileSync(file, png);
+                        taken.set(f, { file, content: createHash("sha1").update(png).digest("hex") });
+                    }
+                }),
+            );
             for (const f of group) {
-                const src = {};
-                for (const v in need) {
-                    const file = have[v]?.get(need[v].get(f));
-                    if (file) src[v] = "/__tmp/" + file;
-                }
-                await page.evaluate((f, s) => window.__layers.whole(f, s), f, src);
-                const png = await shot(frame);
+                const { file, content } = taken.get(f);
                 // Only the screenshots can say that nothing moved: these frames are here because the layers are not trusted.
-                if (!png.equals(last)) {
+                if (content === last) rmSync(file);
+                else {
                     const p = picLines.length;
-                    picLines[p] = `pic ${p} ${w} ${h} 1 ${save(png)} 0 0 0 0 ${w} ${h}`;
-                    last = png;
+                    sheets.push(file);
+                    picLines[p] = `pic ${p} ${w} ${h} 1 ${sheets.length - 1} 0 0 0 0 ${w} ${h}`;
+                    last = content;
                 }
                 full.set(f, picLines.length - 1);
             }
             for (const v in have) for (const file of have[v].values()) rmSync(join(tmp, file), { force: true });
         }
         mark(`${fullFrames.length} full-page frames`);
+    }
+
+    /** More browsers that show the same page, when there are enough frames to share. One browser draws on about two cores. */
+    async function helpers(frames) {
+        const count = frames < 60 ? 0 : Math.min(3, Math.floor(availableParallelism() / 2)) - 1;
+        const open = async () => {
+            const page = await openPage(await openChrome());
+            if (w !== viewport.width || h !== viewport.height)
+                await page.setViewport({ width: w, height: h, deviceScaleFactor: 1 });
+            await page.evaluate((o) => window.__layers.follow(o), { fps, start, frames: N, w, h });
+            return { page, cdp: await page.createCDPSession() };
+        };
+        const all = await Promise.allSettled(Array.from({ length: Math.max(0, count) }, open));
+        return all.flatMap((r) => (r.status === "fulfilled" ? [r.value] : [])); // without them it only takes longer
     }
 
     async function pictures(v, wanted, group) {
