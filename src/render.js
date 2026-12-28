@@ -1,0 +1,327 @@
+// 1. Chrome opens the page once. page.js splits it into layers and records how each moves in every frame.
+// 2. Chrome takes one picture of each layer (more when its pixels change).
+// 3. Sample frames built from the layers are compared with real screenshots. Arrangements that differ go to step 4.
+// 4. Frames the layers cannot express are drawn whole by Chrome.
+// 5. Chrome closes, and the native program puts the layers over the footage and encodes the picture.
+// 6. FFmpeg mixes the page's sound meanwhile, and joins both into the MP4.
+// What the engine cannot do is found in steps 0 and 1, and the whole render goes to HyperFrames instead.
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, join, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+import puppeteer from "puppeteer-core";
+import { assemble } from "./assemble.js";
+import { findChrome } from "./chrome.js";
+import { unsupported } from "./features.js";
+import { withFonts } from "./fonts.js";
+import * as footage from "./footage.js";
+import { findPackage, handOver } from "./hyperframes.js";
+import { build } from "./native.js";
+import { frameRate, needsHyperframes, settings } from "./options.js";
+import { run } from "./run.js";
+import { serve } from "./server.js";
+import { join as joinFiles, mix } from "./sound.js";
+
+const PAGE_SCRIPT = join(dirname(fileURLToPath(import.meta.url)), "page.js");
+const CHECKS = 24; // most arrangements compared with Chrome in one pass
+const encode = (s) => s.replace(/[%\s]/g, (c) => "%" + c.charCodeAt(0).toString(16).padStart(2, "0"));
+const seconds = (ms) => +(ms / 1000).toFixed(2);
+
+class NeedsHyperframes extends Error {
+  constructor(reasons) { super(reasons.join("; ")); this.reasons = reasons; }
+}
+
+const EXTENSION = { mp4: ".mp4", webm: ".webm", mov: ".mov", gif: ".gif", "png-sequence": "", hls: "" };
+
+/** The same default place as HyperFrames: renders/<project>_<date>_<time>.mp4 in the project folder. */
+function defaultOutput(dir, format = "mp4") {
+  if (!(format in EXTENSION)) throw new Error(`--format must be one of ${Object.keys(EXTENSION).join(", ")}, not "${format}"`);
+  const now = new Date(), two = (x) => String(x).padStart(2, "0");
+  const stamp = `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}_${two(now.getHours())}-${two(now.getMinutes())}-${two(now.getSeconds())}`;
+  return join(dir, "renders", `${basename(dir)}_${stamp}${EXTENSION[format]}`);
+}
+
+async function checkGpu(programs) {
+  let problem = programs.gpuError || (programs.gpu ? null : "there is no GPU program for this system");
+  if (!problem) await run(programs.gpu, ["--probe"], { timeout: 20000 }).catch((e) => { problem = e.message; });
+  if (problem) throw new Error("--gpu cannot be used: " + problem);
+}
+
+// Software drawing always: it is what a server has, and it gives the same picture everywhere.
+const launch = (executablePath, viewport) => puppeteer.launch({ executablePath, headless: "shell", protocolTimeout: 0, defaultViewport: viewport, args: [
+  "--no-sandbox", "--disable-dev-shm-usage", "--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--disable-gpu-compositing",
+  "--font-render-hinting=none", "--disable-lcd-text", "--force-color-profile=srgb", "--force-device-scale-factor=1", "--hide-scrollbars", "--mute-audio",
+  "--disable-extensions", "--disable-background-timer-throttling", "--disable-renderer-backgrounding",
+  "--disable-features=IsolateOrigins,site-per-process,Translate,BackForwardCache", "--disable-partial-raster", `--window-size=${viewport.width},${viewport.height}`] });
+
+/** Takes the options of `hyperframes render`, in camelCase. See index.d.ts. */
+export async function render(options = {}) {
+  const given = { ...Object.fromEntries(Object.entries(options).filter(([, v]) => v !== undefined)) };
+  given.dir = resolve(given.dir ?? ".");
+  if (!existsSync(join(given.dir, given.composition ?? "index.html"))) throw new Error(`there is no ${given.composition ?? "index.html"} in ${given.dir}`);
+  given.dir = realpathSync(given.dir);
+  if (given.output !== undefined) given.output = resolve(given.output);
+  else if (given.batch === undefined) given.output = defaultOutput(given.dir, given.format);
+  const opt = { ...settings(given), dir: given.dir, output: given.output }, reasons = needsHyperframes(given);
+  const began = Date.now(), tell = (step) => given.onProgress?.({ seconds: (Date.now() - began) / 1000, step });
+  if (reasons.length) return handOver(given, reasons, tell);
+
+  const notes = new Set(), cleanup = [];
+  try {
+    return await work({ ...opt, signal: given.signal, dist: findPackage(given) }, tell, (text) => notes.add(text), notes, cleanup);
+  } catch (e) {
+    given.signal?.throwIfAborted();
+    if (!(e instanceof NeedsHyperframes)) throw e;
+    return await handOver(given, e.reasons, tell);
+  } finally {
+    for (const undo of cleanup.reverse()) try { await undo(); } catch { /* the render's own result matters more */ }
+  }
+}
+
+async function work(opt, mark, note, notes, cleanup) {
+  const began = Date.now(), { dir: project, output, signal } = opt;
+  const missing = (text) => { if (!opt.bestEffort) throw new Error(text); note(text); };
+  const programs = await build();
+  if (opt.gpu) await checkGpu(programs);
+
+  const tmp = realpathSync(mkdtempSync(join(tmpdir(), "vilo-render-")));
+  if (opt.keep) note("kept " + tmp); else cleanup.push(() => rmSync(tmp, { recursive: true, force: true }));
+
+  /* ---------- the page ---------- */
+  let html = readFileSync(join(project, "index.html"), "utf8");
+  const server = await serve(project, tmp, note);
+  cleanup.push(server.close);
+  const viewport = { width: +(/data-width="(\d+)"/.exec(html)?.[1] || 1080), height: +(/data-height="(\d+)"/.exec(html)?.[1] || 1920), deviceScaleFactor: 1 };
+  const browser = await launch(opt.chrome || findChrome(), viewport);
+  let open = true;
+  const closeChrome = async () => { if (!open) return; open = false; await browser.close().catch(() => {}); try { browser.process()?.kill("SIGKILL"); } catch { /* already gone */ } };
+  cleanup.push(closeChrome);
+  signal?.addEventListener("abort", closeChrome, { once: true });
+  signal?.throwIfAborted();
+  const whole = await assemble(html, project, browser, server.address), unable = unsupported(whole.sources, project);
+  if (unable.length) throw new NeedsHyperframes(unable);
+  html = await withFonts(whole.html, opt.dist, note);
+  html = html.replace(/<head[^>]*>/i, (head) => head + "<style>html,body,*{text-rendering:geometricPrecision}</style>"); // HyperFrames adds the same rule
+  server.show(html);
+  const page = await browser.newPage();
+  page.on("pageerror", (e) => note("page error: " + String(e.message || e).slice(0, 200)));
+  await page.goto(server.address, { waitUntil: "load", timeout: opt.pageTimeout });
+  if (html.includes("__timelines")) await page.waitForFunction("window.__timelines && Object.keys(window.__timelines).length > 0", { timeout: opt.timelineTimeout }).catch(() => { throw new Error("the page's timeline did not appear. Check its scripts" + ([...notes].filter((t) => t.startsWith("page error")).map((t) => "; " + t).join(""))); });
+  await page.evaluate(async () => {
+    for (const i of document.images) i.loading = "eager";
+    await document.fonts.ready;
+    await Promise.all([...document.images].map((i) => i.decode().catch(() => {})));
+  });
+  await page.addScriptTag({ path: PAGE_SCRIPT });
+  const info = await page.evaluate(() => window.__layers.begin()), { w, h } = info;
+  if (w !== viewport.width || h !== viewport.height) await page.setViewport({ width: w, height: h, deviceScaleFactor: 1 });
+  if (w % 2 || h % 2) throw new Error(`the frame is ${w}x${h}; H.264 needs even sizes`);
+  const { fps, fpsText } = opt.fps ? opt : frameRate(info.fps || 30);
+  const start = opt.start, end = Math.min(info.D, opt.end ?? info.D), N = Math.round((end - start) * fps);
+  if (!(N >= 1)) throw new Error("nothing to render: check start and end");
+
+  const shortName = (src) => decodeURIComponent(src.startsWith(server.address) ? src.slice(server.address.length) : src);
+  const onDisk = (src) => { const f = src.startsWith(server.address) ? resolve(project, shortName(src).replace(/[?#].*$/, "")) : null; return f?.startsWith(project + sep) && existsSync(f) ? f : null; };
+  const clips = (await page.evaluate((f) => window.__layers.sound(f), fps)).map((c) => ({ ...c, file: onDisk(c.src), src: shortName(c.src) }));
+  const meta = await Promise.all(info.vids.map(async (v) => {
+    try {
+      const file = onDisk(v.src);
+      if (!file) return { unsupported: "file not found: " + shortName(v.src) };
+      return { ...(await footage.probe(file)), file };
+    } catch (e) { return { unsupported: String(e.message).slice(0, 100) }; }
+  }));
+  for (const m of meta) if (!m.file) missing(m.unsupported);
+  await page.evaluate((o) => window.__layers.analyse(o), { fps, start, frames: N, w, h });
+  await page.evaluate((m) => window.__layers.record(m), meta);
+  mark("page analysed");
+
+  /* ---------- one picture of each layer ---------- */
+  const cdp = await page.createCDPSession(), sheets = [], picLines = [];
+  let captures = 0;
+  const frame = { x: 0, y: 0, width: w, height: h };
+  const shot = async (clip) => {
+    captures++;
+    const r = await cdp.send("Page.captureScreenshot", { format: "png", optimizeForSpeed: true, clip: { ...clip, scale: 1 }, captureBeyondViewport: false });
+    return Buffer.from(r.data, "base64");
+  };
+  const save = (png) => { const file = join(tmp, `s${sheets.length}.png`); writeFileSync(file, png); sheets.push(file); return sheets.length - 1; };
+  const batches = opt.reference ? [] : await page.evaluate(() => window.__layers.batches());
+  await cdp.send("Emulation.setDefaultBackgroundColorOverride", { color: { r: 0, g: 0, b: 0, a: 0 } });
+  for (const b of batches.sort((p, q) => p.f - q.f)) {
+    if (b.tiles) { // a layer larger than the frame
+      const parts = [];
+      for (const t of b.tiles) {
+        await page.evaluate((i, t) => window.__layers.show(i, t), b.i, t);
+        parts.push([save(await shot({ x: 0, y: 0, width: t[2], height: t[3] })), 0, 0, ...t].join(" "));
+      }
+      const p = b.pics[0];
+      picLines[p.id] = `pic ${p.id} ${p.w} ${p.h} ${parts.length} ${parts.join(" ")}`;
+      continue;
+    }
+    await page.evaluate((i) => window.__layers.show(i), b.i);
+    const id = save(await shot({ x: b.box[0], y: b.box[1], width: b.box[2] - b.box[0], height: b.box[3] - b.box[1] }));
+    for (const p of b.pics) picLines[p.id] = `pic ${p.id} ${p.w} ${p.h} 1 ${id} ${p.x} ${p.y} 0 0 ${p.w} ${p.h}`;
+  }
+  await page.evaluate(() => window.__layers.clear());
+  await cdp.send("Emulation.setDefaultBackgroundColorOverride");
+  mark(`${batches.length} capture batches`);
+  const layerShots = captures;
+
+  /* ---------- the scene file, which the native programs read ---------- */
+  const sc = await page.evaluate(() => window.__layers.scene());
+  sc.notes.forEach(note);
+  const full = new Map(); // frame -> picture of the whole page
+  const writeScene = () => {
+    const lines = [`scene1 ${w} ${h} ${fps} ${N} ${sc.bg}`];
+    sheets.forEach((file, i) => lines.push(`sheet ${i} ${encode(file)}`));
+    for (const line of picLines) if (line) lines.push(line);
+    meta.forEach((m, i) => lines.push(`video ${i} ${encode(m.file || "-")} ${m.w || 2} ${m.h || 2} ${m.rot || 0} ${m.matrix || "709"}`));
+    let last = null;
+    for (let f = 0; f < N; f++) {
+      const line = full.has(f) ? `F ${full.get(f)}` : "F\n" + sc.lines[f];
+      lines.push(line === last ? "=" : line);
+      last = line;
+    }
+    const file = join(tmp, "scene.txt");
+    writeFileSync(file, lines.join("\n") + "\n");
+    return file;
+  };
+
+  /* ---------- self-check: compare arrangements of layers with real screenshots ---------- */
+  const reasons = opt.reference ? Array(N).fill("reference render") : sc.bad.slice(); // frame -> why Chrome must draw it whole
+  if (opt.check && !opt.reference) await selfCheck();
+  const checkShots = captures - layerShots;
+
+  async function selfCheck() {
+    const arrangements = new Map(); // signature -> its frames
+    sc.sigs.forEach((s, f) => { if (reasons[f]) return; if (!arrangements.has(s)) arrangements.set(s, []); arrangements.get(s).push(f); });
+    if (!arrangements.size) return;
+    const simple = (s) => !/[GDc3k]/.test(s), parts = (s) => s.split(/[(),]+/).filter(Boolean);
+    const list = [...arrangements].sort((a, b) => parts(b[0]).length - parts(a[0]).length || b[1].length - a[1].length);
+    const seen = new Set(), first = [], rest = []; // first: every layer and every effect at least once
+    for (const entry of list) {
+      const names = parts(entry[0]);
+      if (names.some((n) => !seen.has(n))) { first.push(entry); names.forEach((n) => seen.add(n)); } else rest.push(entry);
+    }
+    const stills = {}, stillArgs = [], failed = new Map();
+    let count = 0;
+    const check = async (entries) => {
+      const todo = [];
+      for (const [s, frames] of entries) {
+        todo.push([s, frames[frames.length >> 1]]);
+        if (!simple(s) && frames.length > 20) todo.push([s, frames[frames.length >> 2]]);
+      }
+      if (!todo.length) return;
+      todo.sort((p, q) => p[1] - q[1]);
+      const frameArgs = [];
+      for (const [, f] of todo) {
+        for (const q of await page.evaluate((f) => window.__layers.videosAt(f), f)) {
+          if (q.i in stills || !meta[q.i].file || meta[q.i].unsupported) continue;
+          const png = join(tmp, `still${q.i}.png`);
+          await footage.still(meta[q.i], q.t, png);
+          if (existsSync(png)) { stills[q.i] = `/__tmp/still${q.i}.png`; stillArgs.push("--still", String(q.i), png); }
+        }
+        await page.evaluate((f, s) => window.__layers.whole(f, s), f, stills);
+        const png = join(tmp, `check${f}.png`);
+        writeFileSync(png, await shot(frame));
+        frameArgs.push("--frame", String(f), png);
+      }
+      const out = await run(programs.cpu, [writeScene(), "--check", ...stillArgs, ...frameArgs, ...(opt.keep ? ["--dump", join(tmp, "dump")] : [])]);
+      count += todo.length;
+      for (const line of out.trim().split("\n")) {
+        const [f, bad, total, worst, mean] = line.split(" ").map(Number), s = todo.find((t) => t[1] === f)[0];
+        mark(`check frame ${f}: ${bad}/${total} blocks differ, worst ${worst}, mean ${mean}  ${s}`);
+        if (bad > 0) failed.set(s, Math.max(failed.get(s) || 0, worst));
+      }
+    };
+    const pass = first.slice(0, CHECKS);
+    await check(pass);
+    let unchecked = first.length - pass.length;
+    if (failed.size) { // something is wrong: look at more arrangements
+      const more = rest.slice(0, CHECKS);
+      unchecked += rest.length - more.length;
+      await check(more);
+    }
+    if (unchecked) note(`${unchecked} of ${arrangements.size} layer arrangements were not self-checked`);
+    for (const [s, worst] of failed) for (const f of arrangements.get(s)) reasons[f] = `self-check: the layers did not add up to the page (difference ${worst})`;
+    await page.evaluate(() => window.__layers.unwhole());
+    mark(`self-check of ${count} frames`);
+  }
+
+  /* ---------- frames Chrome draws whole ---------- */
+  const fullFrames = [];
+  reasons.forEach((r, f) => { if (r) fullFrames.push(f); });
+  if (fullFrames.length) {
+    const why = {};
+    for (const f of fullFrames) (why[reasons[f]] ||= []).push(f);
+    for (const [r, l] of Object.entries(why)) note(`full-page Chrome frames ${l[0]}-${l[l.length - 1]} (${l.length} frames): ${r}`);
+    let lastKey = null;
+    for (let c = 0; c < fullFrames.length; c += 60) { // in groups, so few footage pictures exist at a time
+      const group = fullFrames.slice(c, c + 60), need = {};
+      for (const f of group) for (const q of await page.evaluate((f) => window.__layers.videosAt(f), f)) (need[q.i] ||= new Map()).set(f, q.t);
+      const have = {}; // video -> time -> picture
+      for (const v in need) if (meta[v].file) have[v] = await pictures(v, need[v], c);
+      for (const f of group) {
+        const src = {};
+        for (const v in need) { const file = have[v]?.get(need[v].get(f)); if (file) src[v] = "/__tmp/" + file; }
+        const key = sc.lines[f] && !sc.bad[f] ? sc.lines[f] + JSON.stringify(src) : null;
+        if (key && key === lastKey) { full.set(f, full.get(f - 1)); continue; }
+        lastKey = key;
+        await page.evaluate((f, s) => window.__layers.whole(f, s), f, src);
+        const id = save(await shot(frame)), p = picLines.length;
+        picLines[p] = `pic ${p} ${w} ${h} 1 ${id} 0 0 0 0 ${w} ${h}`;
+        full.set(f, p);
+      }
+      for (const v in have) for (const file of have[v].values()) rmSync(join(tmp, file), { force: true });
+    }
+    mark(`${fullFrames.length} full-page frames`);
+  }
+
+  async function pictures(v, wanted, group) {
+    const times = [...new Set(wanted.values())].sort((a, b) => a - b), found = new Map(), duration = meta[v].duration || 1e9;
+    for (let from = 0; from < times.length;) {
+      let to = from;
+      while (to + 1 < times.length && times[to + 1] - times[from] < 4) to++; // one FFmpeg run for each four seconds
+      const index = (k) => Math.round((times[k] - times[from]) * fps) + 1;
+      const name = (n) => `v${v}_${group}_${from}_${String(n).padStart(4, "0")}.jpg`;
+      await footage.pictures(meta[v], Math.min(times[from], Math.max(0, duration - 0.05)), index(to), fpsText, join(tmp, `v${v}_${group}_${from}_%04d.jpg`));
+      let got = 0;
+      while (existsSync(join(tmp, name(got + 1)))) got++;
+      if (got) for (let k = from; k <= to; k++) found.set(times[k], name(Math.min(got, index(k))));
+      from = to + 1;
+    }
+    return found;
+  }
+
+  const scene = writeScene();
+  await closeChrome();
+  const prepared = Date.now();
+  mark("chrome closed");
+
+  /* ---------- composite and encode ---------- */
+  mkdirSync(dirname(output), { recursive: true });
+  const picture = join(tmp, "picture.mp4"), sound = join(tmp, "sound.m4a");
+  const quality = opt.videoBitrate ? ["--bitrate", opt.videoBitrate] : ["--crf", opt.crf];
+  if (opt.maxBitrate) quality.push("--max-bitrate", opt.maxBitrate, "--buffer", opt.bufferSize);
+  if (opt.keyframeInterval) quality.push("--keyframes", Math.max(1, Math.round(opt.keyframeInterval * fps)));
+  if (opt.workers) quality.push("--workers", opt.workers);
+  const [soundClips] = await Promise.all([
+    mix(clips, { start, end: start + N / fps, filmEnd: info.D }, sound, missing, signal),
+    opt.gpu ? run(programs.gpu, [scene, picture], { signal }) : run(programs.cpu, [scene, picture, "--preset", opt.preset, ...quality.map(String)], { signal }),
+  ]);
+  const partial = `${output}.${process.pid}.part`; // a failed render never leaves half a video under the real name
+  cleanup.push(() => rmSync(partial, { force: true }));
+  await joinFiles(picture, soundClips ? sound : null, partial, signal);
+  renameSync(partial, output);
+  const done = Date.now();
+  mark("encoded");
+
+  const how = (l) => l.kind === "footage" ? "footage" : l.kind === "box" ? "plain box, no capture" : !l.captures ? "never visible" : l.keys > 1 ? `recaptured when its pixels change (${l.keys} states)` : "one picture, moved";
+  const layers = sc.layers.map((l) => ({ id: l.id, mode: how(l), chrome_captures: l.captures }));
+  for (const m of new Set(sc.mattes)) layers.push({ id: m + " (mask)", mode: "mask picture", chrome_captures: sc.mattes.filter((x) => x === m).length });
+  return {
+    renderer: "vilo-render", output, width: w, height: h, fps: fpsText, duration_s: N / fps, frames: N, sound_clips: soundClips,
+    prepare_s: seconds(prepared - began), render_s: seconds(done - prepared), total_s: seconds(done - began), backend: opt.gpu ? "gpu" : "cpu", layers,
+    chrome_captures: captures, layer_screenshots: layerShots, check_screenshots: checkShots, full_page_frames: fullFrames.length, notes: [...notes],
+  };
+}

@@ -1,0 +1,17 @@
+<!doctype html><html><head><meta charset="utf-8"><script src="https://cdn.jsdelivr.net/npm/gsap@3.15.0/dist/gsap.min.js"></script>
+<style>*{margin:0;padding:0;box-sizing:border-box} html,body{width:1080px;height:1920px;overflow:hidden;background:#101820} #root{position:relative;width:1080px;height:1920px;overflow:hidden;font-family:Outfit,sans-serif;color:#fff} .v{position:absolute;inset:0;overflow:hidden} .v video{width:100%;height:100%;object-fit:cover} </style></head><body>
+<div id="root" data-composition-id="main" data-start="0" data-duration="5" data-width="1080" data-height="1920">
+<div class="v" id="w1"><video id="v1" class="clip" src="footage/one.mp4" data-start="0" data-duration="2.6" data-track-index="0" muted playsinline ></video></div><div class="v" id="w2"><video id="v2" class="clip" src="footage/two.mp4" data-start="2.2" data-duration="2.7" data-track-index="0" muted playsinline ></video></div>
+<div id="grad" style="position:absolute;inset:0;background:linear-gradient(transparent 55%,rgba(0,0,0,.7))"></div>
+<div id="mask" style="position:absolute;left:90px;top:300px;overflow:hidden"><h1 id="rev" style="font-size:110px;line-height:1.15">Masked reveal</h1></div>
+<div id="kar" class="clip" data-start="0.5" data-duration="4" data-track-index="2" style="position:absolute;left:90px;top:1300px;width:900px;font-size:84px;font-weight:800;text-shadow:0 6px 24px rgba(0,0,0,.6)"><span>These </span><span>words </span><span>light </span><span>up </span><span>now</span></div>
+<div id="stick" style="position:absolute;left:700px;top:560px;background:#F2785C;padding:24px 40px;border-radius:60px;font-size:60px;font-weight:700;box-shadow:0 20px 50px rgba(0,0,0,.45)">-50%</div>
+<div id="count" style="position:absolute;left:90px;top:520px;font-size:140px;font-weight:800">0</div>
+<div id="track" style="position:absolute;left:90px;top:1780px;width:900px;height:18px;border-radius:9px;background:rgba(255,255,255,.3)"><div id="bar" style="height:100%;width:0;border-radius:9px;background:#fff"></div></div></div>
+<script>window.__timelines=window.__timelines||{};const tl=gsap.timeline({paused:true});
+tl.fromTo("#w1",{scale:1},{scale:1.12,duration:2.6,ease:"none"},0);tl.fromTo("#w2",{opacity:0,filter:"blur(20px)",scale:1.1},{opacity:1,filter:"blur(0px)",scale:1,duration:.4},2.2);
+tl.from("#rev",{yPercent:110,duration:.6,ease:"power4.out"},.2);
+document.querySelectorAll("#kar span").forEach((s,i)=>tl.to(s,{color:"#FFD84D",duration:.1},.7+i*.3));
+tl.from("#stick",{scale:0,rotation:-30,duration:.6,ease:"back.out(1.8)"},1);tl.to("#stick",{rotation:8,duration:.3},2);
+const o={n:0};tl.to(o,{n:250,duration:1.2,ease:"power1.out",onUpdate(){document.querySelector("#count").textContent=Math.round(o.n)}},.5);
+tl.to("#bar",{width:"100%",duration:5,ease:"none"},0);tl.to("#w2",{filter:"brightness(0.5) saturate(1.4)",duration:.5},3.5);window.__timelines["main"]=tl;</script></body></html>

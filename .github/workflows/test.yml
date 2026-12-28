@@ -1,0 +1,36 @@
+# Builds the render engine on a Linux computer without a GPU and compares its frames with Chrome's.
+name: test
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  linux-cpu:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: FFmpeg, its development files and the libraries Chrome needs
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg g++ pkg-config libavcodec-dev libavformat-dev libswscale-dev libnss3 libgbm1 libasound2t64 libatk-bridge2.0-0t64 libxkbcommon0 libxcomposite1 libxdamage1 libxrandr2 libcups2t64
+      - run: npm ci --no-audit --no-fund
+      - run: npx --yes @puppeteer/browsers@2 install chrome-headless-shell@stable --path ~/.cache/puppeteer
+      # Packed and installed elsewhere, so a file missing from the package fails here.
+      - name: Install the package on its own and test that copy
+        run: |
+          package="$PWD/$(npm pack --silent)"
+          mkdir "$RUNNER_TEMP/alone" && cd "$RUNNER_TEMP/alone"
+          npm init -y >/dev/null && npm install --no-audit --no-fund "$package"
+          npx vilo-render --build
+          cp -r "$GITHUB_WORKSPACE/test" node_modules/vilo-render/test
+          node node_modules/vilo-render/test/render.test.js # node --test skips files in node_modules
