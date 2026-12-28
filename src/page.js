@@ -1191,7 +1191,7 @@
     const baselines = new Map(); // font and size -> from the top of the text to its baseline
     let ruler;
     const baseline = (c, font) => {
-        const key = font + c.fontSize;
+        const key = [font, c.fontSize, c.textRendering].join();
         if (!baselines.has(key)) {
             if (!ruler) {
                 ruler = document.createElement("div");
@@ -1200,7 +1200,9 @@
                 ruler.lastChild.style.cssText = "all:initial;display:inline-block;width:0;height:0";
                 document.body.append(ruler);
             }
-            for (const k of ["fontFamily", "fontWeight", "fontStyle", "fontStretch", "fontSize"]) ruler.style[k] = c[k];
+            // On Linux, Chrome moves the baseline by a pixel for some values of text-rendering.
+            for (const k of ["fontFamily", "fontWeight", "fontStyle", "fontStretch", "fontSize", "textRendering"])
+                ruler.style[k] = c[k];
             const range = document.createRange();
             range.selectNodeContents(ruler.firstChild);
             baselines.set(key, ruler.lastChild.getBoundingClientRect().bottom - range.getBoundingClientRect().top);
