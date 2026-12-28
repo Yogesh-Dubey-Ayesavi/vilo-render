@@ -126,6 +126,7 @@ struct Video {
 };
 struct Lay;
 struct Pic;
+struct Ink;
 
 struct Scene {
     int w, h, n;
@@ -179,6 +180,7 @@ struct Pic {
     std::mutex mu;
     std::map<int, std::shared_ptr<Lay>> placed;
     vector<std::shared_ptr<Pic>> mips;
+    std::shared_ptr<vector<Ink>> inks;  // drawn here from outlines; `px` is filled only when it is needed
 };
 
 // limited-range BT.709 from full-range RGB
@@ -230,6 +232,9 @@ struct Tok {
         return r;
     }
 };
+
+static void readOutline(Tok& t);
+static std::shared_ptr<vector<Ink>> readInk(Tok& t);
 
 static vector<Clip> readClips(Tok& t) {
     int n = t.i();
@@ -406,6 +411,17 @@ static void readScene(const char* file) {
                 p->tiles.push_back(q);
             }
             S.pics[i] = p;
+        } else if (k == "path") {
+            readOutline(t);
+        } else if (k == "drawn") {
+            int i = t.i();
+            if ((int)S.pics.size() <= i)
+                S.pics.resize(i + 1);
+            auto p = std::make_shared<Pic>();
+            p->w = t.i();
+            p->h = t.i();
+            p->inks = readInk(t);
+            S.pics[i] = p;
         } else if (k == "video") {
             Video v;
             t.i();
@@ -478,6 +494,13 @@ static AVFrame* sheet(int id) {
 static void loadPic(Pic& p) {
     if (p.loaded)
         return;
+    if (p.inks) {
+#ifdef VULKAN
+        inkPicture(*p.inks, p.w, p.h, p.px);
+#endif
+        p.loaded = true;
+        return;
+    }
     p.px.assign((size_t)p.w * p.h, 0);
     int minA = 255;
     for (const Tile& t : p.tiles) {
@@ -939,6 +962,8 @@ struct Region {
     }
 };
 
+#include "draw.hpp"
+
 // runs fn for each pair of rows with its coverage; fn(y, a, b, rows) -> fills rows
 template <class F>
 static void eachPair(Lay& D, const Cov& C, const Mat*, int alpha, F fn) {
@@ -1097,8 +1122,18 @@ static void drawPic(Lay& D, Pic& p0, const Mat& m, const vector<Clip>& clips, do
     if (al <= 0)
         return;
     int tx, ty;
-    if (m.affine() && fabs(m.m[0] - 1) < 2e-5 && fabs(m.m[4] - 1) < 2e-5 && fabs(m.m[1]) < 2e-5 &&
-        fabs(m.m[3]) < 2e-5 && whole(m.m[2], tx) && whole(m.m[5], ty)) {
+    const bool still = m.affine() && fabs(m.m[0] - 1) < 2e-5 && fabs(m.m[4] - 1) < 2e-5 && fabs(m.m[1]) < 2e-5 &&
+                       fabs(m.m[3]) < 2e-5 && whole(m.m[2], tx) && whole(m.m[5], ty);
+    if (p0.inks) {
+        if (still && clips.empty() && (al == 255 || p0.inks->size() == 1)) {
+            drawInk(D, *p0.inks, tx, ty, al, R);
+            return;
+        }
+        std::lock_guard<std::mutex> g(p0.mu);
+        if (p0.px.empty())
+            inkPicture(*p0.inks, p0.w, p0.h, p0.px);
+    }
+    if (still) {
         int px = tx & 1, py = ty & 1;
         blitLay(D, *place(p0, px, py), tx - px, ty - py, clips, al, R);
         return;

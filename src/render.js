@@ -27,6 +27,7 @@ import * as footage from "./footage.js";
 import { findPackage, handOver } from "./hyperframes.js";
 import { build, buildVulkan } from "./native.js";
 import { frameRate, needsHyperframes, settings } from "./options.js";
+import { outlines } from "./outlines.js";
 import { run } from "./run.js";
 import { serve } from "./server.js";
 import { join as joinFiles, mix } from "./sound.js";
@@ -171,9 +172,9 @@ async function work(opt, mark, note, notes, cleanup) {
 
     const tmp = realpathSync(mkdtempSync(join(tmpdir(), "vilo-render-")));
     if (opt.keep) note("kept " + tmp);
+    else cleanup.push(() => rmSync(tmp, { recursive: true, force: true }));
     let { gpu, problem } = opt.gpu === false ? { gpu: null } : await findGpu(programs, tmp, opt);
     if (opt.gpu && !gpu) throw new Error("--gpu cannot be used: " + problem);
-    else cleanup.push(() => rmSync(tmp, { recursive: true, force: true }));
 
     /* ---------- the page ---------- */
     let html = readFileSync(join(project, "index.html"), "utf8");
@@ -203,10 +204,9 @@ async function work(opt, mark, note, notes, cleanup) {
         unable = unsupported(whole.sources, project);
     if (unable.length) throw new NeedsHyperframes(unable);
     html = await withFonts(whole.html, opt.dist, note);
-    html = html.replace(
-        /<head[^>]*>/i,
-        (head) => head + "<style>html,body,*{text-rendering:geometricPrecision}</style>",
-    ); // HyperFrames adds the same rule
+    // HyperFrames adds the same rule. Without a <head> the browser makes one for the first <style> it meets.
+    const top = /<head[^>]*>/i.test(html) ? /<head[^>]*>/i : /^\s*(<!doctype[^>]*>)?\s*(<html[^>]*>)?/i;
+    html = html.replace(top, (tag) => tag + "<style>html,body,*{text-rendering:geometricPrecision}</style>");
     server.show(html);
     const page = await browser.newPage();
     page.on("pageerror", (e) => note("page error: " + String(e.message || e).slice(0, 200)));
@@ -291,29 +291,48 @@ async function work(opt, mark, note, notes, cleanup) {
         sheets.push(file);
         return sheets.length - 1;
     };
-    const batches = opt.reference ? [] : await page.evaluate(() => window.__layers.batches());
-    await cdp.send("Emulation.setDefaultBackgroundColorOverride", { color: { r: 0, g: 0, b: 0, a: 0 } });
-    for (const b of batches.sort((p, q) => p.f - q.f)) {
-        if (b.tiles) {
-            // a layer larger than the frame
-            const parts = [];
-            for (const t of b.tiles) {
-                await page.evaluate((i, t) => window.__layers.show(i, t), b.i, t);
-                parts.push([save(await shot({ x: 0, y: 0, width: t[2], height: t[3] })), 0, 0, ...t].join(" "));
-            }
-            const p = b.pics[0];
-            picLines[p.id] = `pic ${p.id} ${p.w} ${p.h} ${parts.length} ${parts.join(" ")}`;
-            continue;
+    let outlineLines = [],
+        drawn = []; // the layers the native programs draw from outlines
+    if (!opt.reference && opt.outlines !== false && gpu !== "metal") {
+        const drawings = await page.evaluate(() => window.__layers.drawings());
+        if (drawings.pictures.length) {
+            const made = await outlines(drawings, page, cdp, new URL(server.address).origin);
+            outlineLines = made.lines;
+            for (const [id, line] of made.pics) picLines[id] = line;
+            drawn = made.slices;
+            await page.evaluate((s) => window.__layers.draw(s), drawn);
+            mark(`${made.pics.size} pictures as outlines`);
         }
-        await page.evaluate((i) => window.__layers.show(i), b.i);
-        const id = save(
-            await shot({ x: b.box[0], y: b.box[1], width: b.box[2] - b.box[0], height: b.box[3] - b.box[1] }),
-        );
-        for (const p of b.pics) picLines[p.id] = `pic ${p.id} ${p.w} ${p.h} 1 ${id} ${p.x} ${p.y} 0 0 ${p.w} ${p.h}`;
     }
-    await page.evaluate(() => window.__layers.clear());
-    await cdp.send("Emulation.setDefaultBackgroundColorOverride");
-    mark(`${batches.length} capture batches`, 0.2);
+    if (!opt.reference) await capture();
+
+    /** Takes the pictures that nobody has taken or drawn yet. */
+    async function capture() {
+        const batches = await page.evaluate(() => window.__layers.batches());
+        await cdp.send("Emulation.setDefaultBackgroundColorOverride", { color: { r: 0, g: 0, b: 0, a: 0 } });
+        for (const b of batches.sort((p, q) => p.f - q.f)) {
+            if (b.tiles) {
+                // a layer larger than the frame
+                const parts = [];
+                for (const t of b.tiles) {
+                    await page.evaluate((i, t) => window.__layers.show(i, t), b.i, t);
+                    parts.push([save(await shot({ x: 0, y: 0, width: t[2], height: t[3] })), 0, 0, ...t].join(" "));
+                }
+                const p = b.pics[0];
+                picLines[p.id] = `pic ${p.id} ${p.w} ${p.h} ${parts.length} ${parts.join(" ")}`;
+                continue;
+            }
+            await page.evaluate((i) => window.__layers.show(i), b.i);
+            const id = save(
+                await shot({ x: b.box[0], y: b.box[1], width: b.box[2] - b.box[0], height: b.box[3] - b.box[1] }),
+            );
+            for (const p of b.pics)
+                picLines[p.id] = `pic ${p.id} ${p.w} ${p.h} 1 ${id} ${p.x} ${p.y} 0 0 ${p.w} ${p.h}`;
+        }
+        await page.evaluate(() => window.__layers.clear());
+        await cdp.send("Emulation.setDefaultBackgroundColorOverride");
+        mark(`${batches.length} capture batches`, 0.2);
+    }
 
     /* ---------- the scene file, which the native programs read ---------- */
     const sc = await page.evaluate(() => window.__layers.scene());
@@ -322,6 +341,7 @@ async function work(opt, mark, note, notes, cleanup) {
     const writeScene = () => {
         const lines = [`scene1 ${w} ${h} ${fps} ${N} ${sc.bg}`];
         sheets.forEach((file, i) => lines.push(`sheet ${i} ${encode(file)}`));
+        lines.push(...outlineLines);
         for (const line of picLines) if (line) lines.push(line);
         meta.forEach((m, i) =>
             lines.push(
@@ -341,8 +361,9 @@ async function work(opt, mark, note, notes, cleanup) {
 
     /* ---------- self-check: compare arrangements of layers with real screenshots ---------- */
     const reasons = opt.reference ? Array(N).fill("reference render") : sc.bad.slice(); // frame -> why Chrome must draw it whole
-    if (opt.check && !opt.reference) await selfCheck();
+    if (opt.check && !opt.reference && !(await selfCheck())) await selfCheck();
 
+    /** Returns false when drawn layers looked wrong. Chrome has taken their pictures then, and the check must run again. */
     async function selfCheck() {
         const arrangements = new Map(); // signature -> its frames
         sc.sigs.forEach((s, f) => {
@@ -350,9 +371,10 @@ async function work(opt, mark, note, notes, cleanup) {
             if (!arrangements.has(s)) arrangements.set(s, []);
             arrangements.get(s).push(f);
         });
-        if (!arrangements.size) return;
+        if (!arrangements.size) return true;
         const simple = (s) => !/[GDc3k]/.test(s),
-            parts = (s) => s.split(/[(),]+/).filter(Boolean);
+            parts = (s) => s.split(/[(),]+/).filter(Boolean),
+            isDrawn = (s) => drawn.some((i) => parts(s).some((n) => n.endsWith("p" + i) || n.endsWith(`p${i}3`)));
         const list = [...arrangements].sort(
             (a, b) => parts(b[0]).length - parts(a[0]).length || b[1].length - a[1].length,
         );
@@ -371,13 +393,14 @@ async function work(opt, mark, note, notes, cleanup) {
             failed = new Map();
         let count = 0;
         const check = async (entries) => {
-            const todo = [];
+            let todo = [];
             for (const [s, frames] of entries) {
                 todo.push([s, frames[frames.length >> 1]]);
                 if (!simple(s) && frames.length > 20) todo.push([s, frames[frames.length >> 2]]);
+                if (isDrawn(s)) for (const f of new Set([frames[0], frames.at(-1)])) todo.push([s, f]); // it differs in every frame
             }
             if (!todo.length) return;
-            todo.sort((p, q) => p[1] - q[1]);
+            todo = todo.filter((t, i) => todo.findIndex((q) => q[1] === t[1]) === i).sort((p, q) => p[1] - q[1]);
             const frameArgs = [];
             for (const [, f] of todo) {
                 for (const q of await page.evaluate((f) => window.__layers.videosAt(f), f)) {
@@ -418,12 +441,21 @@ async function work(opt, mark, note, notes, cleanup) {
             unchecked += rest.length - more.length;
             await check(more);
         }
+        const wrong = drawn.filter((i) => [...failed.keys()].some((s) => parts(s).some((n) => n.endsWith("p" + i))));
+        await page.evaluate(() => window.__layers.unwhole());
+        if (wrong.length) {
+            drawn = drawn.filter((i) => !wrong.includes(i));
+            await page.evaluate((s) => window.__layers.draw(s), drawn);
+            await capture();
+            sc.layers = (await page.evaluate(() => window.__layers.scene())).layers;
+            return false;
+        }
         if (unchecked) note(`${unchecked} of ${arrangements.size} layer arrangements were not self-checked`);
         for (const [s, worst] of failed)
             for (const f of arrangements.get(s))
                 reasons[f] = `self-check: the layers did not add up to the page (difference ${worst})`;
-        await page.evaluate(() => window.__layers.unwhole());
         mark(`self-check of ${count} frames`, 0.25);
+        return true;
     }
 
     /* ---------- frames Chrome draws whole ---------- */
@@ -546,11 +578,13 @@ async function work(opt, mark, note, notes, cleanup) {
             ? "footage"
             : l.kind === "box"
               ? "plain box, no capture"
-              : !l.captures
-                ? "never visible"
-                : l.keys > 1
-                  ? `recaptured when its pixels change (${l.keys} states)`
-                  : "one picture, moved";
+              : l.drawn
+                ? `drawn from outlines (${l.keys} states)`
+                : !l.captures
+                  ? "never visible"
+                  : l.keys > 1
+                    ? `recaptured when its pixels change (${l.keys} states)`
+                    : "one picture, moved";
     const layers = sc.layers.map((l) => ({ id: l.id, mode: how(l), screenshots: l.captures }));
     for (const m of new Set(sc.mattes))
         layers.push({

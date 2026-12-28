@@ -18,7 +18,7 @@ async function compile(program, command, args) {
 
 async function buildCpu(
     program = join(home, "build/cpu-render"),
-    sources = [join(home, "native/cpu.cpp")],
+    sources = [join(home, "native/draw.hpp"), join(home, "native/cpu.cpp")],
     extra = [],
     more = [],
 ) {
@@ -56,7 +56,7 @@ export async function buildVulkan() {
     const program = join(home, "build/vulkan-render"),
         shader = join(home, "native/vulkan.comp"),
         header = join(home, "build/vulkan.comp.h"),
-        sources = [shader, join(home, "native/vulkan.hpp"), join(home, "native/cpu.cpp")];
+        sources = [shader, ...["vulkan.hpp", "draw.hpp", "cpu.cpp"].map((f) => join(home, "native", f))];
     if (sources.every((s) => current(program, s))) return program;
     try {
         await run("pkg-config", ["--exists", "vulkan"]);
