@@ -322,7 +322,7 @@ var pics: [Pic] = []
 var vids: [Vid] = []
 var frames: [Frame] = []
 let args = CommandLine.arguments
-if args.count < 3 { die("usage: gpu scene out.mp4") }
+if args.count < 3 { die("usage: gpu scene out.mp4 [quality 0-1]") }
 guard let text = try? String(contentsOfFile: args[1], encoding: .utf8) else { die("cannot read scene") }
 let lines = text.split(separator: "\n", omittingEmptySubsequences: true)
 struct Tok {
@@ -880,7 +880,7 @@ let tags = [
     AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
     AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2,
 ]
-let q = ProcessInfo.processInfo.environment["VR_Q"].flatMap(Double.init) ?? 0.75
+let q = args.count > 3 ? Double(args[3]) ?? 0.75 : 0.75
 let input = AVAssetWriterInput(
     mediaType: .video,
     outputSettings: [
@@ -914,6 +914,12 @@ func eachV(_ ops: [Op], _ f: (Op) -> Void) {
         eachV(o.kids, f)
     }
 }
+// 30000/1001 and the like are not whole numbers
+func time(_ n: Int) -> CMTime {
+    FPS == FPS.rounded()
+        ? CMTime(value: Int64(n), timescale: Int32(FPS))
+        : CMTime(value: Int64(n) * 1001, timescale: Int32((FPS * 1001).rounded()))
+}
 func retire() {
     let (n, x, b) = flight.removeFirst()
     if let x = x {
@@ -925,8 +931,12 @@ func retire() {
         if writer.status == .failed { die("encoder failed: \(writer.error?.localizedDescription ?? "")") }
         usleep(500)
     }
-    if !adaptor.append(b, withPresentationTime: CMTime(value: Int64(n), timescale: Int32(FPS))) {
+    if !adaptor.append(b, withPresentationTime: time(n)) {
         die("encoder failed: \(writer.error?.localizedDescription ?? "")")
+    }
+    if 100 * (n + 1) / N != 100 * n / N {
+        print("frame \(n + 1)")
+        fflush(stdout)
     }
 }
 for n in 0..<N {
@@ -983,6 +993,7 @@ for n in 0..<N {
 while !flight.isEmpty { retire() }
 input.markAsFinished()
 let sem = DispatchSemaphore(value: 0)
+writer.endSession(atSourceTime: time(N))
 writer.finishWriting { sem.signal() }
 sem.wait()
 if writer.status != .completed { die("encoder failed: \(writer.error?.localizedDescription ?? "")") }

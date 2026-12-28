@@ -55,13 +55,25 @@ function defaultOutput(dir, format = "mp4") {
     return join(dir, "renders", `${basename(dir)}_${stamp}${EXTENSION[format]}`);
 }
 
-async function checkGpu(programs) {
-    let problem = programs.gpuError || (programs.gpu ? null : "there is no GPU program for this system");
-    if (!problem)
-        await run(programs.gpu, ["--probe"], { timeout: 20000 }).catch((e) => {
-            problem = e.message;
-        });
-    if (problem) throw new Error("--gpu cannot be used: " + problem);
+// FFmpeg's encoders for NVIDIA, Intel and AMD graphics.
+const ENCODERS = {
+    linux: ["h264_nvenc", "h264_qsv", "h264_vaapi", "h264_amf"],
+    win32: ["h264_nvenc", "h264_qsv", "h264_amf"],
+};
+
+/** Tries the graphics hardware and returns what works: "metal", the name of an encoder, or null for the CPU alone. */
+async function findGpu(programs, folder) {
+    const problems = [];
+    const works = (program, args) =>
+        run(program, args, { timeout: 20000 }).then(
+            () => true,
+            (e) => void problems.push(e.message),
+        );
+    if (programs.gpu && (await works(programs.gpu, ["--probe"]))) return { gpu: "metal" };
+    if (programs.gpuError) problems.push(programs.gpuError);
+    for (const name of ENCODERS[process.platform] ?? [])
+        if (await works(programs.cpu, ["--probe", name, join(folder, "probe.mp4")])) return { gpu: name };
+    return { gpu: null, problem: problems.join("; ") || "none was found" };
 }
 
 // Software drawing always: it is what a server has, and it gives the same picture everywhere.
@@ -105,7 +117,11 @@ export async function render(options = {}) {
     const opt = { ...settings(given), dir: given.dir, output: given.output },
         reasons = needsHyperframes(given);
     const began = Date.now(),
-        tell = (step) => given.onProgress?.({ seconds: (Date.now() - began) / 1000, step });
+        tell = (step, progress) => {
+            if (progress > reached) reached = Math.min(1, progress);
+            given.onProgress?.({ progress: reached, seconds: (Date.now() - began) / 1000, step });
+        };
+    let reached = 0;
     if (reasons.length) return handOver(given, reasons, tell);
 
     const notes = new Set(),
@@ -140,10 +156,11 @@ async function work(opt, mark, note, notes, cleanup) {
         note(text);
     };
     const programs = await build();
-    if (opt.gpu) await checkGpu(programs);
 
     const tmp = realpathSync(mkdtempSync(join(tmpdir(), "vilo-render-")));
     if (opt.keep) note("kept " + tmp);
+    let { gpu, problem } = opt.gpu === false ? { gpu: null } : await findGpu(programs, tmp);
+    if (opt.gpu && !gpu) throw new Error("--gpu cannot be used: " + problem);
     else cleanup.push(() => rmSync(tmp, { recursive: true, force: true }));
 
     /* ---------- the page ---------- */
@@ -238,7 +255,7 @@ async function work(opt, mark, note, notes, cleanup) {
     for (const m of meta) if (!m.file) missing(m.unsupported);
     await page.evaluate((o) => window.__layers.analyse(o), { fps, start, frames: N, w, h });
     await page.evaluate((m) => window.__layers.record(m), meta);
-    mark("page analysed");
+    mark("page analysed", 0.1);
 
     /* ---------- one picture of each layer ---------- */
     const cdp = await page.createCDPSession(),
@@ -284,8 +301,7 @@ async function work(opt, mark, note, notes, cleanup) {
     }
     await page.evaluate(() => window.__layers.clear());
     await cdp.send("Emulation.setDefaultBackgroundColorOverride");
-    mark(`${batches.length} capture batches`);
-    const layerShots = captures;
+    mark(`${batches.length} capture batches`, 0.2);
 
     /* ---------- the scene file, which the native programs read ---------- */
     const sc = await page.evaluate(() => window.__layers.scene());
@@ -314,7 +330,6 @@ async function work(opt, mark, note, notes, cleanup) {
     /* ---------- self-check: compare arrangements of layers with real screenshots ---------- */
     const reasons = opt.reference ? Array(N).fill("reference render") : sc.bad.slice(); // frame -> why Chrome must draw it whole
     if (opt.check && !opt.reference) await selfCheck();
-    const checkShots = captures - layerShots;
 
     async function selfCheck() {
         const arrangements = new Map(); // signature -> its frames
@@ -396,7 +411,7 @@ async function work(opt, mark, note, notes, cleanup) {
             for (const f of arrangements.get(s))
                 reasons[f] = `self-check: the layers did not add up to the page (difference ${worst})`;
         await page.evaluate(() => window.__layers.unwhole());
-        mark(`self-check of ${count} frames`);
+        mark(`self-check of ${count} frames`, 0.25);
     }
 
     /* ---------- frames Chrome draws whole ---------- */
@@ -469,7 +484,7 @@ async function work(opt, mark, note, notes, cleanup) {
     const scene = writeScene();
     await closeChrome();
     const prepared = Date.now();
-    mark("chrome closed");
+    mark("chrome closed", 0.3);
 
     /* ---------- composite and encode ---------- */
     mkdirSync(dirname(output), { recursive: true });
@@ -479,18 +494,38 @@ async function work(opt, mark, note, notes, cleanup) {
     if (opt.maxBitrate) quality.push("--max-bitrate", opt.maxBitrate, "--buffer", opt.bufferSize);
     if (opt.keyframeInterval) quality.push("--keyframes", Math.max(1, Math.round(opt.keyframeInterval * fps)));
     if (opt.workers) quality.push("--workers", opt.workers);
+    const encoding = (line) => {
+        const frame = /^frame (\d+)$/.exec(line)?.[1];
+        if (frame) mark("encoding", 0.3 + (0.69 * frame) / N);
+    };
+    const onCpu = (...encoder) =>
+        run(programs.cpu, [scene, picture, "--preset", opt.preset, ...quality.map(String), ...encoder], {
+            signal,
+            onLine: encoding,
+        });
+    const compose = async () => {
+        if (!gpu) return onCpu();
+        try {
+            if (gpu !== "metal") return await onCpu("--encoder", gpu);
+            const level = Math.max(0.01, 1 - 0.016 * opt.crf); // Apple's scale from 0 to 1; crf 16 is about 0.75
+            return await run(programs.gpu, [scene, picture, String(level)], { signal, onLine: encoding });
+        } catch (e) {
+            if (opt.gpu || signal?.aborted) throw e;
+            note(`the graphics hardware failed, so the CPU made the video: ${e.message}`);
+            gpu = null;
+            return onCpu();
+        }
+    };
     const [soundClips] = await Promise.all([
         mix(clips, { start, end: start + N / fps, filmEnd: info.D }, sound, missing, signal),
-        opt.gpu
-            ? run(programs.gpu, [scene, picture], { signal })
-            : run(programs.cpu, [scene, picture, "--preset", opt.preset, ...quality.map(String)], { signal }),
+        compose(),
     ]);
     const partial = `${output}.${process.pid}.part`; // a failed render never leaves half a video under the real name
     cleanup.push(() => rmSync(partial, { force: true }));
     await joinFiles(picture, soundClips ? sound : null, partial, signal);
     renameSync(partial, output);
     const done = Date.now();
-    mark("encoded");
+    mark("encoded", 1);
 
     const how = (l) =>
         l.kind === "footage"
@@ -502,31 +537,30 @@ async function work(opt, mark, note, notes, cleanup) {
                 : l.keys > 1
                   ? `recaptured when its pixels change (${l.keys} states)`
                   : "one picture, moved";
-    const layers = sc.layers.map((l) => ({ id: l.id, mode: how(l), chrome_captures: l.captures }));
+    const layers = sc.layers.map((l) => ({ id: l.id, mode: how(l), screenshots: l.captures }));
     for (const m of new Set(sc.mattes))
         layers.push({
             id: m + " (mask)",
             mode: "mask picture",
-            chrome_captures: sc.mattes.filter((x) => x === m).length,
+            screenshots: sc.mattes.filter((x) => x === m).length,
         });
     return {
         renderer: "vilo-render",
         output,
         width: w,
         height: h,
-        fps: fpsText,
-        duration_s: N / fps,
+        fps,
+        duration: +(N / fps).toFixed(5),
         frames: N,
-        sound_clips: soundClips,
-        prepare_s: seconds(prepared - began),
-        render_s: seconds(done - prepared),
-        total_s: seconds(done - began),
-        backend: opt.gpu ? "gpu" : "cpu",
+        audioTracks: soundClips,
+        prepareTime: seconds(prepared - began),
+        encodeTime: seconds(done - prepared),
+        totalTime: seconds(done - began),
+        backend: gpu === "metal" ? "gpu" : "cpu",
+        encoder: !gpu ? "libx264" : gpu === "metal" ? "h264_videotoolbox" : gpu,
         layers,
-        chrome_captures: captures,
-        layer_screenshots: layerShots,
-        check_screenshots: checkShots,
-        full_page_frames: fullFrames.length,
-        notes: [...notes],
+        screenshots: captures,
+        fullPageFrames: fullFrames.length,
+        warnings: [...notes],
     };
 }

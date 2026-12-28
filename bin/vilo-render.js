@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { readFileSync } from "node:fs";
 import { build, render } from "../src/index.js";
 import { fromArguments, usage } from "../src/options.js";
 
@@ -7,8 +8,9 @@ console.log = console.info = console.error;
 const print = (text) => process.stdout.write(text + "\n");
 
 try {
-    const { help, build: only, ...options } = fromArguments(process.argv.slice(2));
+    const { help, version, build: only, ...options } = fromArguments(process.argv.slice(2));
     if (help) print(usage());
+    else if (version) print(JSON.parse(readFileSync(new URL("../package.json", import.meta.url))).version);
     else if (only) print(JSON.stringify(await build()));
     else {
         if (options.quiet || options.json) console.error = console.log = console.info = () => {};
@@ -17,9 +19,11 @@ try {
         if (options.json) print(JSON.stringify(r));
         else
             print(
-                [r.output, `rendered by ${r.renderer} in ${r.total_s} s`, ...r.notes.map((n) => "note: " + n)].join(
-                    "\n",
-                ),
+                [
+                    r.output,
+                    `rendered by ${r.renderer} in ${r.totalTime} s`,
+                    ...r.warnings.map((w) => "warning: " + w),
+                ].join("\n"),
             );
     }
 } catch (e) {

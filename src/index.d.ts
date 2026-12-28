@@ -23,7 +23,10 @@ export interface RenderOptions {
     bufferSize?: string | number;
     /** Seconds. */
     keyframeInterval?: number;
-    /** Put frames together and encode on the Mac's GPU. */
+    /**
+     * Default: graphics hardware when it works and no x264 option (crf, preset, bitrates, keyframeInterval) is set.
+     * true requires it, false uses only the CPU.
+     */
     gpu?: boolean;
     sdr?: boolean;
     /** false stops the render when media is missing. Default true. */
@@ -34,7 +37,7 @@ export interface RenderOptions {
     playerReadyTimeout?: number;
     quiet?: boolean;
     json?: boolean;
-    /** Keep the working files; the report's notes say where. */
+    /** Keep the working files; the report's warnings say where. */
     debug?: boolean;
 
     // Passed to HyperFrames when used.
@@ -88,49 +91,46 @@ export interface RenderOptions {
     check?: boolean;
     /** Let Chrome draw every frame, to judge this engine's picture. */
     reference?: boolean;
-    onProgress?: (step: { seconds: number; step: string }) => void;
+    /** progress goes from 0 to 1; seconds is the time so far. */
+    onProgress?: (event: { progress: number; seconds: number; step: string }) => void;
     /** Stops the render. */
     signal?: AbortSignal;
 }
 
-export interface Layer {
-    id: string;
-    mode: string;
-    chrome_captures: number;
-}
-
-/** This engine made the video. */
+/** This engine made the video. All times are in seconds. */
 export interface EngineReport {
     renderer: "vilo-render";
     output: string;
     width: number;
     height: number;
-    fps: string;
-    duration_s: number;
+    fps: number;
+    /** Length of the video. */
+    duration: number;
     frames: number;
-    sound_clips: number;
-    /** Time with Chrome open, then time putting frames together and encoding. */
-    prepare_s: number;
-    render_s: number;
-    total_s: number;
+    audioTracks: number;
+    /** Time with Chrome open, then time compositing and encoding. */
+    prepareTime: number;
+    encodeTime: number;
+    totalTime: number;
+    /** What combined the layers. */
     backend: "cpu" | "gpu";
-    layers: Layer[];
-    chrome_captures: number;
-    layer_screenshots: number;
-    check_screenshots: number;
-    /** Frames Chrome had to draw whole. */
-    full_page_frames: number;
-    /** What the caller should know: missing media, page errors, slow frames. */
-    notes: string[];
+    /** FFmpeg's name of the encoder, such as "libx264" or "h264_nvenc". */
+    encoder: string;
+    layers: { id: string; mode: string; screenshots: number }[];
+    screenshots: number;
+    /** Frames that Chrome had to draw whole. */
+    fullPageFrames: number;
+    /** Missing media, page errors, slow frames. */
+    warnings: string[];
 }
 
-/** HyperFrames made the video; the notes say why. */
+/** HyperFrames made the video; the warnings say why. */
 export interface HyperframesReport {
     renderer: "hyperframes";
     /** Missing for a batch without an output. */
     output?: string;
-    total_s: number;
-    notes: string[];
+    totalTime: number;
+    warnings: string[];
 }
 
 export type Report = EngineReport | HyperframesReport;
@@ -140,175 +140,74 @@ export function render(options?: RenderOptions): Promise<Report>;
 export function build(): Promise<{ cpu: string; gpu: string | null; gpuError: string | null }>;
 export function findChrome(): string;
 
-/** Seconds. */
-type Time = number;
-/** Pixels, or any CSS length such as "50%". */
-type Size = number | string;
-type Move = "fade" | "rise" | "drop" | "left" | "right" | "zoom" | "pop" | "blur";
-/** "linear", "in", "out", "in-out", "back", or any CSS easing. */
-type Easing = string;
-type Position =
-    "center" | "top" | "bottom" | "left" | "right" | "top-left" | "top-right" | "bottom-left" | "bottom-right";
+/** CSS properties in camelCase, as in React. Plain numbers are pixels. url() takes the path of a local file. */
+export type Style = Partial<Omit<CSSStyleDeclaration, "length" | "parentRule">> | Record<string, string | number>;
 
-export interface Keyframe {
-    /** Seconds from the layer's start. */
-    at: Time;
-    x?: Size;
-    y?: Size;
-    scale?: number;
-    /** Degrees. */
-    rotate?: number;
-    opacity?: number;
-    blur?: number;
-    /** How it moves from here to the next keyframe. Default "in-out". */
-    ease?: Easing;
-}
-
-/** What every layer can do. */
 export interface LayerOptions {
-    start?: Time;
-    /** Default: until the end of the video, or of its group. */
-    duration?: Time;
-    /** Default: the whole frame, or the centre for text. */
-    position?: Position;
-    /** Space to the edges, with position. */
-    margin?: Size;
-    /** Top left corner, instead of position. */
-    x?: Size;
-    y?: Size;
-    width?: Size;
-    height?: Size;
-    rotate?: number;
-    scale?: number;
-    /** 0 to 1. */
-    opacity?: number;
-    blend?:
-        | "normal"
-        | "multiply"
-        | "screen"
-        | "overlay"
-        | "darken"
-        | "lighten"
-        | "color-dodge"
-        | "color-burn"
-        | "hard-light"
-        | "soft-light"
-        | "difference"
-        | "exclusion"
-        | "plus-lighter";
-    /** Pixels. */
-    blur?: number;
-    /** 1 leaves these three as they are. */
-    brightness?: number;
-    contrast?: number;
-    saturation?: number;
-    /** 0 to 1. */
-    grayscale?: number;
-    /** Rounded corners. */
-    radius?: Size;
-    /** CSS, such as "4px solid white". */
-    border?: string;
-    /** true, or a CSS shadow. */
-    shadow?: boolean | string;
-    /** An image file or a CSS gradient. The layer shows where it is opaque. */
-    mask?: string;
-    animate?: Move | { type: Move; duration?: Time; ease?: Easing };
-    exit?: Move | { type: Move; duration?: Time; ease?: Easing };
-    keyframes?: Keyframe[];
-    /** Extra CSS for the layer's content. */
-    css?: string | Record<string, string | number>;
-}
-
-export interface ClipOptions extends LayerOptions {
-    /** Start this far into the file. */
-    trim?: Time;
-    speed?: number;
-    volume?: number;
-    muted?: boolean;
-    fadeIn?: Time;
-    fadeOut?: Time;
-    fit?: "cover" | "contain" | "fill";
-    /** Fade over the end of the clip before it, for this long. */
-    transition?: Time;
-}
-
-export interface ImageOptions extends LayerOptions {
-    fit?: "cover" | "contain" | "fill";
-}
-
-export interface TextureOptions extends LayerOptions {
-    fit?: "cover" | "contain" | "fill" | "tile";
-    /** Size of one tile. */
-    size?: Size;
-    trim?: Time;
-    speed?: number;
-}
-
-export interface ShapeOptions extends LayerOptions {
-    /** A CSS colour or gradient. */
-    fill?: string;
-}
-
-export interface TextOptions extends LayerOptions {
-    /** A system font, or a name given to font(). */
-    font?: string;
-    size?: Size;
-    weight?: number | string;
-    color?: string;
-    align?: "left" | "center" | "right";
-    lineHeight?: number;
-    letterSpacing?: Size;
-    /** Outline, such as "6px black". */
-    stroke?: string;
-    background?: string;
-    padding?: Size;
-    /** Bring the text in piece by piece, with `animate`. */
-    by?: "word" | "letter";
-    /** Seconds between pieces. */
-    stagger?: Time;
-}
-
-export interface CaptionLine {
-    text?: string;
-    start?: Time;
-    end?: Time;
-    /** Times of each word, to light it up as it is said. */
-    words?: { text: string; start: Time; end: Time }[];
+    /** Seconds. Default 0. Times inside a group count from the group's start. */
+    start?: number;
+    /** Seconds. Default: until the end of the video, or of the group. */
+    duration?: number;
+    style?: Style;
 }
 
 export interface AudioOptions {
-    start?: Time;
-    duration?: Time;
-    trim?: Time;
-    speed?: number;
+    start?: number;
+    duration?: number;
+    /** Start this many seconds into the file, like FFmpeg's -ss. */
+    ss?: number;
+    /** As on HTMLMediaElement: 1 is normal. */
+    playbackRate?: number;
     volume?: number;
-    fadeIn?: Time;
-    fadeOut?: Time;
     loop?: boolean;
+    /** Seconds. */
+    fadeIn?: number;
+    fadeOut?: number;
 }
 
-/** Later layers are on top. Every method returns the same object, so calls can be chained. */
-export interface Layers {
-    /** Footage. Clips that fill the frame play one after another unless they have a start. */
-    clip(file: string, options?: ClipOptions): this;
-    image(file: string, options?: ImageOptions): this;
-    /** A built-in texture, or an image or footage file, laid over what is below. */
-    texture(source: "grain" | "paper" | "scanlines" | "vignette" | (string & {}), options?: TextureOptions): this;
-    shape(form: "rectangle" | "circle", options?: ShapeOptions): this;
-    text(words: string, options?: TextOptions): this;
-    captions(lines: CaptionLine[], options?: Omit<TextOptions, "start" | "duration"> & { highlight?: string }): this;
-    /** Any HTML, for what the other methods do not cover. */
-    html(markup: string, options?: LayerOptions): this;
-    /** Several layers that move, fade and blend as one. Times inside count from the group's start. */
-    group(build: (group: Layers) => void, options?: LayerOptions): this;
-    audio(file: string, options?: AudioOptions): this;
+/** The names of FFmpeg's xfade filter. */
+export type Transition =
+    | "fade"
+    | "wipeleft"
+    | "wiperight"
+    | "wipeup"
+    | "wipedown"
+    | "slideleft"
+    | "slideright"
+    | "slideup"
+    | "slidedown"
+    | "circleopen";
+
+export interface VideoOptions extends LayerOptions, AudioOptions {
+    muted?: boolean;
+    /** How this video replaces the one before it. Duration in seconds. */
+    xfade?: { transition: Transition; duration: number };
 }
 
-export interface Video extends Layers {
-    /** Makes a font file available to text under this name. */
-    font(name: string, file: string, options?: { weight?: string }): this;
-    /** CSS for the whole video, for use with html(). */
-    style(css: string): this;
+export interface Layer {
+    /** The same as Element.animate(). Times are in milliseconds and count from the layer's start. */
+    animate(keyframes: Keyframe[] | PropertyIndexedKeyframes, options: number | KeyframeAnimationOptions): this;
+}
+
+/** Later layers are on top. */
+export interface Group extends Layer {
+    /** Videos that have no start play one after another. */
+    addVideo(src: string, options?: VideoOptions): Layer;
+    addAudio(src: string, options?: AudioOptions): void;
+    addImage(src: string, options?: LayerOptions): Layer;
+    addText(text: string, options?: LayerOptions): Layer;
+    addHTML(html: string, options?: LayerOptions): Layer;
+    /** An .srt or .vtt file. */
+    addSubtitles(src: string, options?: { style?: Style }): void;
+    /** A box that holds other layers, like a <div>. */
+    addGroup(options?: LayerOptions): Group;
+}
+
+export interface Video extends Omit<Group, "animate"> {
+    /** Like new FontFace(family, source, descriptors), with the path of a font file. */
+    addFont(family: string, src: string, descriptors?: Record<string, string>): void;
+    /** A style sheet for the whole video. */
+    addStyle(css: string): void;
     render(output: string, options?: Omit<RenderOptions, "dir" | "output" | "composition" | "batch">): Promise<Report>;
     /** Writes the video as a page and its files. Returns the folder, for render({ dir }). */
     save(dir: string): Promise<string>;
@@ -319,8 +218,8 @@ export function createVideo(options?: {
     width?: number;
     height?: number;
     fps?: number | string;
-    /** Default: long enough for every layer. */
-    duration?: Time;
-    /** A CSS colour or gradient. Default black. */
+    /** Seconds. Default: long enough for every layer. */
+    duration?: number;
+    /** CSS background. Default black. */
     background?: string;
 }): Video;

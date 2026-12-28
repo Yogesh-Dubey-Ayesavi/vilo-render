@@ -4,6 +4,7 @@ import { cpSync, mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { render as engine } from "../src/index.js";
 
 export function tool(name, args) {
     const r = spawnSync(name, args, { encoding: "utf8", maxBuffer: 1 << 28 });
@@ -24,6 +25,8 @@ const probe = (file, stream, what) =>
         file,
     ]).stdout.trim();
 export const frames = (file) => Number(probe(file, "v", "nb_read_packets"));
+/** Seconds the picture lasts. */
+export const length = (file) => Number(probe(file, "v", "duration"));
 export const hasSound = (file) => probe(file, "a", "codec_name") === "aac";
 
 /** SSIM of every frame; 1 is identical. Frames are paired by number. */
@@ -127,3 +130,7 @@ export function workspace() {
         cpSync(media, join(work, page, "footage"), { recursive: true });
     return work;
 }
+
+/** TEST_GPU=1 runs the picture tests on the graphics hardware. Otherwise they use the CPU, as a server would. */
+export const gpu = process.env.TEST_GPU === "1";
+export const render = (options) => engine({ gpu, ...options });

@@ -29,7 +29,7 @@ export const OPTIONS = {
     "max-bitrate": ["string", native, "Highest bitrate, such as 8M"],
     "buffer-size": ["string", native, "Buffer for --max-bitrate (default: twice as large)"],
     "chroma-subsampling": ["string", (v) => (v === "420" ? native : theirs), "420 (default) or 444"],
-    gpu: ["boolean", native, "Put frames together and encode on the Mac's GPU"],
+    gpu: ["boolean", native, "Require the graphics hardware (default: use it if it works); --no-gpu uses only the CPU"],
     sdr: ["boolean", native, "SDR output, which is what this engine always writes"],
     "best-effort": ["boolean", native, "Render even if media is missing (default); --no-best-effort stops instead"],
     "browser-timeout": ["string", native, "Seconds to wait for the page to load (default: 60)"],
@@ -101,7 +101,11 @@ const LIBRARY_ONLY = new Set(["dir", "onProgress", "signal"]);
 
 /** Command-line words to the library's options. */
 export function fromArguments(words) {
-    const options = { help: { type: "boolean", short: "h" }, build: { type: "boolean" } };
+    const options = {
+        help: { type: "boolean", short: "h" },
+        build: { type: "boolean" },
+        version: { type: "boolean", short: "v" },
+    };
     for (const [name, [type, , , short]] of Object.entries(OPTIONS)) options[name] = short ? { type, short } : { type };
     for (const [name, [type]] of Object.entries(OWN)) options[name] = { type };
     const { values, positionals } = parseArgs({ args: words, options, allowPositionals: true, allowNegative: true });
@@ -168,6 +172,9 @@ export function settings(o) {
     const quality = QUALITY[o.quality ?? "looks"];
     if (!quality) throw new Error(`--quality must be one of ${Object.keys(QUALITY).join(", ")}, not "${o.quality}"`);
     const maxBitrate = bitrate("max-bitrate", o.maxBitrate);
+    const software = ["crf", "preset", "videoBitrate", "keyframeInterval", "maxBitrate"].filter(
+        (k) => o[k] !== undefined,
+    );
     const s = {
         ...(o.fps === undefined ? {} : frameRate(o.fps)),
         start: number("start", o.start) ?? 0,
@@ -185,14 +192,14 @@ export function settings(o) {
         check: o.check ?? true,
         reference: !!o.reference,
         keep: !!o.debug,
-        gpu: !!o.gpu,
+        gpu: o.gpu ?? (software.length ? false : undefined), // these options are x264's, so they choose the CPU
         chrome: o.chrome,
         hyperframes: o.hyperframes,
     };
     if (s.crf > 51) throw new Error("--crf must be at most 51");
     if (s.end !== undefined && s.end <= s.start) throw new Error("--end must be after --start");
     if (!/^[a-z]+$/.test(s.preset)) throw new Error(`--preset "${s.preset}" is not an x264 preset`);
-    if (s.gpu && ["crf", "videoBitrate", "keyframeInterval", "maxBitrate", "preset"].some((k) => o[k] !== undefined))
+    if (s.gpu && software.length)
         throw new Error("--gpu picks its own bitrate; leave out the encoder options, or leave out --gpu");
     return s;
 }
@@ -222,5 +229,6 @@ Only in this engine:
 ${Object.entries(OWN)
     .map(([n, [t, text]]) => line(n, t, text))
     .join("\n")}
-      --build                       Only compile the native programs`;
+      --build                       Only compile the native programs
+  -v, --version                     Print the version`;
 }

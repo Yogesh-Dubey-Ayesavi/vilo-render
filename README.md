@@ -2,7 +2,7 @@
 
 # V I L O &nbsp; R E N D E R
 
-**Make videos in code. A fast, CPU-first renderer for Node.js that needs no GPU.**
+**Make videos in code. A fast renderer for Node.js that uses your GPU when there is one, and needs none.**
 
 [Quick start](#quick-start) · [How it works](#how-it-works) · [Node.js API](#nodejs-api) · [Contributing](#contributing)
 
@@ -40,13 +40,13 @@
 
 If you edit videos, you already know the idea: footage at the bottom, then titles, captions and logos stacked on top, each with its own timing and movement.
 
-Here you do that in code. Add clips, text, textures and audio as layers, and `vilo-render` composites them and encodes an H.264 MP4. You can also design the video as a web page, with HTML, CSS and [GSAP](https://gsap.com).
+Here you do that in code. Add video, text, images and audio as layers, and `vilo-render` composites them and encodes an H.264 MP4. You can also design the video as a web page, with HTML, CSS and [GSAP](https://gsap.com).
 
 It is made for programmatic video: captioned reels, templates filled from data, or batch rendering on a server.
 
 ## Features
 
-- **CPU-first.** It runs on a laptop or a cloud server without a GPU. On a Mac, GPU rendering through Metal is optional.
+- **No GPU needed, but used when present.** It runs on a cloud server without a GPU, and [speeds up by itself](#graphics-hardware) when it finds graphics hardware
 - **Video, text, images and audio** in one render, with trimming, playback speed, volume and fades
 - **CSS and [GSAP](https://gsap.com) animation:** movement, scale, rotation, opacity, blur, masks and blend modes
 - **Self-checking:** it compares sample frames with real Chrome screenshots
@@ -73,14 +73,21 @@ When a layer's pixels change, such as a counter or a highlighted word, it is ras
 
 ## Speed
 
-Total render time at 1080×1920, 30 fps, on an M1 Mac with 8 GB of RAM. `vilo-render` used the CPU only.
+Total render time at 1080×1920, 30 fps, on an M1 Mac with 8 GB of RAM:
 
-| Video | Chrome render | `vilo-render` |
-| --- | --- | --- |
-| 60 seconds, 18 shots, word-by-word captions | 421 s | **106 s** |
-| 40 seconds, animated story, captions and four audio tracks | 200 s | **84–108 s** |
+| Video | Chrome render | `vilo-render`, CPU only | `vilo-render`, Mac GPU |
+| --- | --- | --- | --- |
+| 60 seconds, full edit with captions | 280–335 s | 104–142 s | **43 s** |
+| 40 seconds, animated story with sound | 311 s | 99–118 s | **26 s** |
+| 20 seconds, subtitles and sound | 103 s | **27 s** | |
+| 15 seconds, edit with sound | 81 s | **25 s** | |
+| 5 seconds, moving graphics | 25 s | **10 s** | |
+| 5 seconds, heavy blur | **46 s** | 48 s | |
+| 5 seconds, shapes that keep changing | **23 s** | 46 s | |
 
-**Chrome render** means headless Chrome taking a screenshot of every frame, with one worker. The 60-second `vilo-render` time leaves out audio. These are one or two runs each, so expect yours to differ. Shape morphing and heavy blur gain much less.
+**Chrome render** means headless Chrome taking a screenshot of every frame, with four workers and no GPU. Empty cells were not measured. Most times are single runs, so expect yours to differ.
+
+**It is not always faster.** On a 10-core M4 that was busy with other work, Chrome with its GPU on took 398 s for a 62-second story, and an earlier version of `vilo-render` on the CPU took 535 s. It used a third less processor time and 0.9 GB of memory instead of 2.5 GB. That story has not been timed again since.
 
 ## Quick start
 
@@ -106,10 +113,10 @@ npx @puppeteer/browsers install chrome-headless-shell@stable --path ~/.cache/pup
 ```js
 import { createVideo } from "vilo-render";
 
-await createVideo({ width: 1080, height: 1920 })
-    .clip("clip.mp4")
-    .text("Hello, world", { start: 1, animate: "rise" })
-    .render("hello.mp4");
+const video = createVideo({ width: 1080, height: 1920 });
+video.addVideo("clip.mp4");
+video.addText("Hello, world", { start: 1, style: { left: 80, bottom: 300, fontSize: 110 } });
+await video.render("hello.mp4");
 ```
 
 **4. Run it.**
@@ -122,102 +129,119 @@ The first render takes a little longer, because it also compiles the engine.
 
 ## Node.js API
 
-Build the video in code. You need no project folder and no HTML, only the paths of your files.
+Build the video in code. You need no project folder and no web page, only the paths of your files.
+
+There is little new to learn, because the names come from tools you may already use:
+
+| For | It works like |
+| --- | --- |
+| Looks and position | CSS, in camelCase as in React: `style: { left: 80, fontSize: 64 }` |
+| Movement | [`Element.animate()`](https://developer.mozilla.org/docs/Web/API/Element/animate) in browsers, with the same arguments |
+| Clips and sound | HTML media: `volume`, `muted`, `loop`, `playbackRate` |
+| Transitions | FFmpeg's [`xfade`](https://ffmpeg.org/ffmpeg-filters.html#xfade): `fade`, `wipeleft`, `slideup` |
+| Captions | `.srt` and `.vtt` files |
+| Encoding | FFmpeg's `crf` and `preset` |
 
 ```js
 import { createVideo } from "vilo-render";
 
-const report = await createVideo({ width: 1080, height: 1920 })
-    .clip("intro.mp4", { duration: 5 })
-    .clip("beach.mp4", { trim: 2, duration: 6, transition: 0.5 })
-    .texture("grain")
-    .text("Hello, world", { start: 1, duration: 3, animate: "rise", exit: "fade" })
-    .image("logo.png", { position: "top-right", width: 180 })
-    .audio("music.mp3", { volume: 0.4, fadeOut: 1 })
-    .render("out.mp4");
+const video = createVideo({ width: 1080, height: 1920, fps: 30 });
 
-console.log(report.total_s, report.notes);
+// Videos play one after another. ss is where to start in the file, as in FFmpeg.
+video.addVideo("intro.mp4", { duration: 5 });
+video.addVideo("beach.mp4", { ss: 2, duration: 4, xfade: { transition: "fade", duration: 0.5 } });
+
+const title = video.addText("Hello, world", {
+    start: 1,
+    duration: 3,
+    style: { top: 800, width: "100%", textAlign: "center", fontSize: 110, fontWeight: 700 },
+});
+title.animate(
+    [
+        { opacity: 0, transform: "translateY(80px)" },
+        { opacity: 1, transform: "none" },
+    ],
+    { duration: 500, easing: "ease-out", fill: "backwards" },
+);
+
+video.addImage("logo.png", { style: { left: 840, top: 60, width: 180, height: 180, objectFit: "contain" } });
+video.addAudio("music.mp3", { volume: 0.4, fadeOut: 1 });
+
+const report = await video.render("out.mp4");
+console.log(report.totalTime, report.warnings);
 ```
-
-Each call adds a layer on top of the ones before it. Clips play one after another. Everything else starts at 0 and lasts until the end, unless you give it a `start` and a `duration`, in seconds.
 
 ### Layers
 
-| Method | Adds | Its own options |
+Each call adds a layer on top of the ones before it.
+
+| Method | Adds | Options besides `start`, `duration` and `style` |
 | --- | --- | --- |
-| `clip(file)` | Footage | `trim`, `speed`, `volume`, `muted`, `fadeIn`, `fadeOut`, `fit`, `transition` |
-| `image(file)` | A picture | `fit` |
-| `texture(name or file)` | `grain`, `paper`, `scanlines`, `vignette`, or your own image or footage | `fit`, `size` |
-| `shape("rectangle" or "circle")` | A colour or gradient shape | `fill` |
-| `text(words)` | A title | `font`, `size`, `weight`, `color`, `align`, `stroke`, `background`, `padding`, `by`, `stagger` |
-| `captions(lines)` | Timed captions, which can light up each word | `highlight`, and the text options |
-| `group(build)` | Several layers that move and fade as one | |
-| `html(markup)` | Any HTML, for everything else | |
-| `audio(file)` | Music, voice or effects | `trim`, `speed`, `volume`, `fadeIn`, `fadeOut`, `loop` |
+| `addVideo(src)` | Footage. Fills the frame unless `style` says otherwise | `ss`, `playbackRate`, `volume`, `muted`, `loop`, `fadeIn`, `fadeOut`, `xfade` |
+| `addImage(src)` | A picture. Fills the frame unless `style` says otherwise | |
+| `addText(text)` | Text | |
+| `addHTML(html)` | Any HTML or SVG | |
+| `addGroup()` | A box that holds other layers, like a `<div>`. It has the same `add` methods | |
+| `addSubtitles(src)` | An `.srt` or `.vtt` file | Only `style` |
+| `addAudio(src)` | Music, voice or effects | `ss`, `playbackRate`, `volume`, `loop`, `fadeIn`, `fadeOut`, but no `style` |
 
-All of them except `audio` also take:
+- `start`, `duration`, `ss` and the fades are in **seconds**, as in FFmpeg. A layer without a `start` begins at 0, except that videos follow each other. Without a `duration` it lasts until the end.
+- Times in `animate()` are in **milliseconds**, as in browsers. They count from the layer's start.
+- `style` takes any CSS property. Plain numbers are pixels.
 
-| To change | Options |
-| --- | --- |
-| Time | `start`, `duration` |
-| Place and size | `position` such as `"bottom-left"`, or `x` and `y`; `margin`, `width`, `height`, `rotate`, `scale` |
-| Look | `opacity`, `blend`, `blur`, `brightness`, `contrast`, `saturation`, `grayscale`, `radius`, `border`, `shadow`, `mask`, `css` |
-| Movement | `animate` and `exit`: `fade`, `rise`, `drop`, `left`, `right`, `zoom`, `pop` or `blur`; `keyframes` for your own |
+`addFont(family, src)` adds a font file, and `addStyle(css)` a style sheet.
 
 ### Examples
 
-**Texture and light leak**
+**Texture or light leak over the video.** Any image or footage, with a CSS blend mode:
 
 ```js
-video
-    .texture("paper", { opacity: 0.4 })
-    .texture("light-leak.mp4", { blend: "screen", opacity: 0.8 });
+video.addImage("paper.jpg", { style: { mixBlendMode: "multiply", opacity: 0.4 } });
+video.addVideo("light-leak.mp4", { start: 0, muted: true, style: { mixBlendMode: "screen" } });
 ```
 
-**Keyframes**
+**Mask, filter and rounded corners**
 
 ```js
-video.image("photo.jpg", {
-    keyframes: [
-        { at: 0, scale: 1 },
-        { at: 5, scale: 1.2, x: -40, ease: "out" },
-    ],
+video.addImage("photo.jpg", {
+    style: {
+        left: 100,
+        top: 200,
+        width: 400,
+        height: 400,
+        borderRadius: 40,
+        filter: "contrast(1.2) saturate(0.8)",
+        maskImage: "linear-gradient(#000 70%, transparent)",
+    },
 });
 ```
 
 **A group:** a card that slides in with its text
 
 ```js
-video.group(
-    (card) => {
-        card.shape("rectangle", { fill: "#14213d", radius: 32 });
-        card.text("New episode", { size: 64 });
-    },
-    { start: 2, duration: 4, width: 800, height: 240, position: "bottom", animate: "left", exit: "fade" },
-);
+const card = video.addGroup({
+    start: 2,
+    duration: 4,
+    style: { left: 140, top: 1400, width: 800, height: 240, background: "#14213d", borderRadius: 32 },
+});
+card.addText("New episode", { style: { left: 60, top: 80, fontSize: 64 } });
+card.animate({ transform: ["translateX(-940px)", "none"] }, { duration: 600, easing: "ease-out", fill: "backwards" });
 ```
 
-**Captions that follow the voice**
+**Subtitles**
 
 ```js
-video.captions([
-    {
-        words: [
-            { text: "Hello", start: 0.2, end: 0.6 },
-            { text: "world", start: 0.6, end: 1.1 },
-        ],
-    },
-]);
+video.addSubtitles("captions.srt", { style: { fontSize: 64, WebkitTextStroke: "8px black", paintOrder: "stroke fill" } });
 ```
 
 **Many versions from data**
 
 ```js
 for (const name of ["Asha", "Ravi", "Meera"]) {
-    await createVideo({ width: 1080, height: 1920 })
-        .clip("intro.mp4")
-        .text(`Hello, ${name}`, { animate: "pop" })
-        .render(`out/${name}.mp4`);
+    const video = createVideo({ width: 1080, height: 1920 });
+    video.addVideo("intro.mp4");
+    video.addText(`Hello, ${name}`, { style: { left: 80, top: 800, fontSize: 96 } });
+    await video.render(`out/${name}.mp4`);
 }
 ```
 
@@ -226,13 +250,12 @@ for (const name of ["Asha", "Ravi", "Meera"]) {
 ```js
 const controller = new AbortController();
 await video.render("out.mp4", {
-    quality: "high",
-    onProgress: ({ seconds, step }) => console.log(seconds.toFixed(1), step),
+    onProgress: ({ progress }) => console.log(`${Math.round(progress * 100)}%`),
     signal: controller.signal, // controller.abort() stops the render
 });
 ```
 
-`font(name, file)` adds a font file. A misspelt option or a missing file stops with an error that says what is wrong.
+**Transitions:** `fade`, `wipeleft`, `wiperight`, `wipeup`, `wipedown`, `slideleft`, `slideright`, `slideup`, `slidedown` and `circleopen`. A misspelt option or a missing file stops with an error that says what is wrong.
 
 ### The report
 
@@ -241,10 +264,11 @@ await video.render("out.mp4", {
 | Field | Meaning |
 | --- | --- |
 | `output` | Path of the finished video |
-| `total_s` | Render time in seconds |
-| `frames`, `duration_s` | Length of the video |
-| `full_page_frames` | Frames that fell back to a full Chrome screenshot. Fewer is faster |
-| `notes` | Warnings: missing files, page errors, slow parts |
+| `duration`, `frames` | Length of the video |
+| `totalTime` | How long the render took, in seconds |
+| `encoder` | What encoded it, such as `libx264` (CPU) or `h264_nvenc` |
+| `fullPageFrames` | Frames that fell back to a full Chrome screenshot. Fewer is faster |
+| `warnings` | Missing files, page errors, slow parts |
 
 ### From a web page
 
@@ -262,7 +286,7 @@ await render({ dir: "my-video", output: "out.mp4" });
 This renders a [page's folder](#building-a-video-page):
 
 ```bash
-npx vilo-render render my-video -o out.mp4 --quality high --fps 30
+npx vilo-render render my-video -o out.mp4 --crf 18 --preset fast --fps 30
 ```
 
 Add `--json` to print the report as JSON, so other programs can read it.
@@ -275,15 +299,26 @@ Add `--json` to print the report as JSON, so other programs can read it.
 | --- | --- | --- |
 | `dir` | The folder with your `index.html`. Not needed with `createVideo`. On the command line, just write its path | The current folder |
 | `output` | Where the video goes | `renders/` in your folder |
-| `quality` | `draft`, `looks`, `standard`, `delivery` or `high` | `looks` |
 | `fps` | Frames per second | 30, or the page's own setting |
 | `start`, `end` | Render only this part, in seconds | The whole video |
-| `crf` or `videoBitrate` | x264 CRF, or a target bitrate such as `10M` | Set by `quality` |
+| `crf`, `preset` | The same as x264's in FFmpeg. Setting either one encodes on the CPU | `16` and `faster` |
+| `videoBitrate` | A target bitrate such as `10M`, instead of `crf` | |
 | `workers` | Number of CPU threads for compositing | Automatic |
-| `gpu` | Composite and encode on the GPU (Mac only) | Off |
-| `bestEffort` | `false` stops the render if a file is missing | Carries on and tells you |
-| `onProgress` | A function called at each step (API only) | |
+| `gpu` | `true` requires [graphics hardware](#graphics-hardware), `false` uses only the CPU (`--no-gpu`) | Used when it works |
+| `onProgress` | A function that gets `{ progress }`, from 0 to 1 (API only) | |
 | `signal` | An `AbortSignal` that stops the render (API only) | |
+
+### Graphics hardware
+
+Before each render, the engine test-runs the graphics hardware. If it works, it is used; if not, the CPU does the work. If it fails during a render, the CPU starts the encoding again and `warnings` says so.
+
+| Computer | What the graphics hardware does |
+| --- | --- |
+| Mac | Composites and encodes, through Metal |
+| Linux with NVIDIA, Intel or AMD graphics | Encodes only, through FFmpeg's `h264_nvenc`, `h264_qsv`, `h264_vaapi` or `h264_amf`. **New, and not yet tested on real cards** |
+| No graphics hardware | Nothing. The CPU does everything |
+
+`crf`, `preset`, the bitrate options and `keyframeInterval` are x264 settings, so setting one of them uses the CPU. The report's `encoder` says which encoder made the video. For the same picture on every computer, use `gpu: false`.
 
 `--help` lists every option, and [`src/index.d.ts`](src/index.d.ts) has their types.
 
@@ -339,12 +374,13 @@ For GSAP, create a paused timeline and register it: `window.__timelines = { main
 bin/vilo-render.js   The command
 src/render.js        Runs the steps in order. Start reading here
 src/video.js         createVideo: turns layers into a page
+src/subtitles.js     Reads .srt and .vtt files
 src/options.js       Every option and its checks
 src/page.js          Runs in Chrome: finds the layers and records their animation
 src/sound.js         Mixes the audio
 src/features.js      What the engine cannot do, and how it notices
 native/cpu.cpp       The CPU compositor and encoder
-native/gpu.swift     The GPU version, for Mac (Metal)
+native/gpu.swift     The Mac GPU version (Metal)
 test/                Test pages and the comparison with the browser
 ```
 
@@ -352,7 +388,7 @@ test/                Test pages and the comparison with the browser
 
 Contributions are welcome, and you do not have to write code. A page that renders wrongly is one of the most useful things you can send.
 
-**Report a problem.** Open an [issue](https://github.com/Yogesh-Dubey-Ayesavi/vilo-render/issues) with the smallest page that shows it, what you expected, and the `notes` from the report.
+**Report a problem.** Open an [issue](https://github.com/Yogesh-Dubey-Ayesavi/vilo-render/issues) with the smallest page that shows it, what you expected, and the `warnings` from the report.
 
 **Change the code.**
 
@@ -360,7 +396,7 @@ Contributions are welcome, and you do not have to write code. A page that render
 2. Run `npm install`, then make your change.
 3. If it changes the picture or the sound, add a case to `test/pages`.
 4. Run `npm run format` to tidy the code. For `native/gpu.swift`, use `npm run format:swift` on a Mac.
-5. Run `npm test`. It takes about a minute, makes its own footage, and compares every frame with the browser's.
+5. Run `npm test`, and `TEST_GPU=1 npm test` if you have graphics hardware. It takes about a minute, makes its own footage, and compares every frame with the browser's.
 6. Open a pull request that says what changed, why, and how you checked it.
 
 **Good places to start:** Windows support, more output formats, faster shape animation, and anything under [Limits](#limits).

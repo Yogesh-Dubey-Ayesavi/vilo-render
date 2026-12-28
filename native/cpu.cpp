@@ -5,6 +5,7 @@
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
+#include <libavutil/hwcontext.h>
 #include <libavutil/opt.h>
 #include <libavutil/imgutils.h>
 #include <libswscale/swscale.h>
@@ -2024,9 +2025,7 @@ struct Decoder {
     AVPacket* pk = av_packet_alloc();
     bool eof = false, drained = false;
     double tb = 0, t0 = 0;
-    SwsContext* sw = 0;
     const Video* v;
-    int dw = 0, dh = 0;
 
     double pts(AVFrame* f) {
         return f->best_effort_timestamp * tb - t0;
@@ -2060,7 +2059,6 @@ struct Decoder {
         av_packet_free(&pk);
         avcodec_free_context(&cc);
         avformat_close_input(&fc);
-        sws_freeContext(sw);
     }
 
     AVFrame* read() {
@@ -2129,7 +2127,7 @@ struct Decoder {
             cur = next;
             next = 0;
         }
-        return fix(cur);
+        return av_frame_clone(cur);
     }
 
     // cameras record luma beyond 16..235; a browser clips it when it converts to RGB, so it is clipped here too
@@ -2165,24 +2163,40 @@ struct Decoder {
         return o;
     }
 
-    AVFrame* fix(AVFrame* f) {
+    // Brings a frame to plain BT.709. The compositing threads call this, because it is slow.
+    static AVFrame* fix(AVFrame* f, const Video& v) {
         bool j = f->format == AV_PIX_FMT_YUVJ420P || f->color_range == AVCOL_RANGE_JPEG;
-        bool m601 = v->matrix == "601";
+        bool m601 = v.matrix == "601";
         if (f->format == AV_PIX_FMT_YUV420P && !j && !m601)
             return legal(f);  // anything unusual is brought to plain BT.709 first
-        if (!sw) {
-            sw = sws_getContext(f->width, f->height, (AVPixelFormat)f->format, f->width, f->height, AV_PIX_FMT_YUV420P,
-                                SWS_BILINEAR | SWS_ACCURATE_RND, 0, 0, 0);
-            const int *c = sws_getCoefficients(m601 ? SWS_CS_ITU601 : SWS_CS_ITU709),
-                      *d = sws_getCoefficients(SWS_CS_ITU709);
-            sws_setColorspaceDetails(sw, c, j, d, 0, 0, 1 << 16, 1 << 16);
+
+        static thread_local struct Converter {
+            SwsContext* sw = 0;
+            int w = 0, h = 0, format = -1;
+            bool j = false, m601 = false;
+
+            ~Converter() {
+                sws_freeContext(sw);
+            }
+        } c;
+
+        if (!c.sw || c.w != f->width || c.h != f->height || c.format != f->format || c.j != j || c.m601 != m601) {
+            sws_freeContext(c.sw);
+            c.sw = sws_getContext(f->width, f->height, (AVPixelFormat)f->format, f->width, f->height,
+                                  AV_PIX_FMT_YUV420P, SWS_BILINEAR | SWS_ACCURATE_RND, 0, 0, 0);
+            if (!c.sw)
+                die("cannot convert the footage's colours");
+            c.w = f->width, c.h = f->height, c.format = f->format, c.j = j, c.m601 = m601;
+            const int *from = sws_getCoefficients(m601 ? SWS_CS_ITU601 : SWS_CS_ITU709),
+                      *to = sws_getCoefficients(SWS_CS_ITU709);
+            sws_setColorspaceDetails(c.sw, from, j, to, 0, 0, 1 << 16, 1 << 16);
         }
         AVFrame* o = av_frame_alloc();
         o->format = AV_PIX_FMT_YUV420P;
         o->width = f->width;
         o->height = f->height;
         av_frame_get_buffer(o, 32);
-        sws_scale(sw, f->data, f->linesize, 0, f->height, o->data, o->linesize);
+        sws_scale(c.sw, f->data, f->linesize, 0, f->height, o->data, o->linesize);
         return o;
     }
 };
@@ -2192,6 +2206,8 @@ struct Encoder {
     AVCodecContext* cc = 0;
     AVStream* st = 0;
     AVPacket* pk = av_packet_alloc();
+    bool nv12 = false, upload = false;
+    int packets = 0;
     int64_t n = 0;
 
     struct Limits {
@@ -2199,11 +2215,12 @@ struct Encoder {
         int keyframes = 0;
     };
 
-    Encoder(const char* path, const char* preset, const char* crf, int threads, const Limits& limits) {
+    Encoder(const char* path, const char* preset, const char* crf, int threads, const Limits& limits,
+            const string& name) {
         avformat_alloc_output_context2(&oc, 0, "mp4", path);
-        const AVCodec* cd = avcodec_find_encoder_by_name("libx264");
+        const AVCodec* cd = avcodec_find_encoder_by_name(name.c_str());
         if (!cd)
-            die("this FFmpeg has no libx264");
+            die("this FFmpeg has no " + name);
         cc = avcodec_alloc_context3(cd);
         cc->width = S.w;
         cc->height = S.h;
@@ -2215,21 +2232,26 @@ struct Encoder {
         cc->colorspace = AVCOL_SPC_BT709;
         cc->color_primaries = AVCOL_PRI_BT709;
         cc->color_trc = AVCOL_TRC_BT709;
-        cc->thread_count = threads;
+        if (name == "libx264")
+            cc->thread_count = threads;
+        else
+            hardware(name, atof(crf));
         if (oc->oformat->flags & AVFMT_GLOBALHEADER)
             cc->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
-        av_opt_set(cc->priv_data, "preset", preset, 0);
+        if (name == "libx264")
+            av_opt_set(cc->priv_data, "preset", preset, 0);
         if (limits.bitrate)
             cc->bit_rate = limits.bitrate;
-        else
+        else if (name == "libx264")
             av_opt_set(cc->priv_data, "crf", crf, 0);
         if (limits.highest)
             cc->rc_max_rate = limits.highest, cc->rc_buffer_size = (int)limits.buffer;
         if (limits.keyframes)
             cc->gop_size = limits.keyframes;
-        av_opt_set(cc->priv_data, "x264-params", "rc-lookahead=10:sync-lookahead=0", 0);
+        if (name == "libx264")
+            av_opt_set(cc->priv_data, "x264-params", "rc-lookahead=10:sync-lookahead=0", 0);
         if (avcodec_open2(cc, cd, 0) < 0)
-            die("cannot start x264");
+            die("cannot start " + name);
         st = avformat_new_stream(oc, 0);
         avcodec_parameters_from_context(st->codecpar, cc);
         st->time_base = cc->time_base;
@@ -2240,19 +2262,86 @@ struct Encoder {
             die("cannot write header");
     }
 
+    // A graphics card's encoder, set as close to x264's crf as its own scale allows.
+    void hardware(const string& name, double crf) {
+        void* o = cc->priv_data;
+        int q = (int)(crf + .5);
+        cc->max_b_frames = 0;  // some of these encoders give reordered frames the wrong times
+        if (name == "h264_nvenc") {
+            av_opt_set(o, "preset", "p5", 0);
+            av_opt_set(o, "rc", "vbr", 0);
+            av_opt_set_double(o, "cq", crf, 0);
+        } else if (name == "h264_amf") {
+            av_opt_set(o, "rc", "cqp", 0);
+            for (const char* k : {"qp_i", "qp_p", "qp_b"})
+                av_opt_set_int(o, k, q, 0);
+        } else
+            cc->global_quality = q;  // Quick Sync and VAAPI
+        if (name != "h264_nvenc") {
+            cc->pix_fmt = AV_PIX_FMT_NV12;
+            nv12 = true;
+        }
+        if (name == "h264_vaapi") {
+            av_opt_set(o, "rc_mode", "CQP", 0);
+            AVBufferRef* device = 0;
+            if (av_hwdevice_ctx_create(&device, AV_HWDEVICE_TYPE_VAAPI, 0, 0, 0) < 0)
+                die("no VAAPI device");
+            cc->hw_frames_ctx = av_hwframe_ctx_alloc(device);
+            av_buffer_unref(&device);
+            auto* h = (AVHWFramesContext*)cc->hw_frames_ctx->data;
+            h->format = cc->pix_fmt = AV_PIX_FMT_VAAPI;
+            h->sw_format = AV_PIX_FMT_NV12;
+            h->width = S.w;
+            h->height = S.h;
+            h->initial_pool_size = 20;
+            if (av_hwframe_ctx_init(cc->hw_frames_ctx) < 0)
+                die("VAAPI cannot take these frames");
+            upload = true;
+        }
+    }
+
+    // The frame in the form the encoder takes: as it is, as NV12, or as NV12 in the graphics card's memory.
+    AVFrame* suited(const AVFrame* f) {
+        if (!nv12)
+            return av_frame_clone(f);
+        AVFrame* o = av_frame_alloc();
+        o->format = AV_PIX_FMT_NV12;
+        o->width = S.w;
+        o->height = S.h;
+        if (av_frame_get_buffer(o, 32) < 0)
+            die("out of memory");
+        for (int y = 0; y < S.h; y++)
+            memcpy(o->data[0] + (size_t)y * o->linesize[0], f->data[0] + (size_t)y * f->linesize[0], S.w);
+        for (int y = 0; y < S.h / 2; y++) {
+            const u8 *R_ u = f->data[1] + (size_t)y * f->linesize[1], *R_ v = f->data[2] + (size_t)y * f->linesize[2];
+            u8* R_ d = o->data[1] + (size_t)y * o->linesize[1];
+            for (int x = 0; x < S.w / 2; x++)
+                d[2 * x] = u[x], d[2 * x + 1] = v[x];
+        }
+        if (upload) {
+            AVFrame* g = av_frame_alloc();
+            if (av_hwframe_get_buffer(cc->hw_frames_ctx, g, 0) < 0 || av_hwframe_transfer_data(g, o, 0) < 0)
+                die("cannot copy a frame to the graphics card");
+            av_frame_free(&o);
+            o = g;
+        }
+        return o;
+    }
+
     void drain() {
         while (avcodec_receive_packet(cc, pk) == 0) {
             av_packet_rescale_ts(pk, cc->time_base, st->time_base);
             if (!pk->duration)
                 pk->duration = av_rescale_q(1, cc->time_base, st->time_base);
             pk->stream_index = 0;
+            packets++;
             if (av_interleaved_write_frame(oc, pk) < 0)
                 die("write failed");
         }
     }
 
     void put(const AVFrame* f) {
-        AVFrame* c = av_frame_clone(f);
+        AVFrame* c = suited(f);
         c->pts = n++;
         c->pict_type = AV_PICTURE_TYPE_NONE;
         av_frame_remove_side_data(c, AV_FRAME_DATA_A53_CC);
@@ -2412,16 +2501,38 @@ static int check(int argc, char** argv) {
     return 0;
 }
 
+// --probe: encodes a few grey frames, to see whether a graphics card's encoder really works here
+static int probe(const string& name, const char* path) {
+    S.w = 1080, S.h = 1920, S.fps = 30;
+    Encoder e(path, "", "18", 1, {}, name);
+    AVFrame* f = av_frame_alloc();
+    f->format = AV_PIX_FMT_YUV420P;
+    f->width = S.w;
+    f->height = S.h;
+    av_frame_get_buffer(f, 32);
+    for (int i = 0; i < 3; i++)
+        memset(f->data[i], 128, (size_t)f->linesize[i] * (i ? S.h / 2 : S.h));
+    for (int i = 0; i < 5; i++)
+        e.put(f);
+    e.end();
+    av_frame_free(&f);
+    if (e.packets != 5)
+        die(name + " lost frames");
+    return 0;
+}
+
 int main(int argc, char** argv) {
     av_log_set_level(AV_LOG_ERROR);
+    if (argc == 4 && string(argv[1]) == "--probe")
+        return probe(argv[2], argv[3]);
     if (argc < 3)
         die("usage: cpu scene out.mp4 [--workers n] [--preset p] [--crf q | --bitrate b] [--max-bitrate b --buffer b] "
-            "[--keyframes n] | cpu scene --check ...");
+            "[--keyframes n] [--encoder name] | cpu --probe encoder out.mp4 | cpu scene --check ...");
     readScene(argv[1]);
     if (string(argv[2]) == "--check")
         return check(argc, argv);
-    int hw = max(1u, std::thread::hardware_concurrency()), workers = max(1, min(3, hw - 1));
-    string preset = "superfast", crf = "18";
+    int hw = max(1u, std::thread::hardware_concurrency()), workers = 0;
+    string preset = "superfast", crf = "18", encoder = "libx264";
     bool noenc = false;
     Encoder::Limits limits;
     for (int i = 3; i < argc; i++) {
@@ -2432,6 +2543,8 @@ int main(int argc, char** argv) {
             preset = argv[++i];
         else if (a == "--crf")
             crf = argv[++i];
+        else if (a == "--encoder")
+            encoder = argv[++i];
         else if (a == "--bitrate")
             limits.bitrate = atoll(argv[++i]);
         else if (a == "--max-bitrate")
@@ -2443,6 +2556,9 @@ int main(int argc, char** argv) {
         else if (a == "--no-encode")
             noenc = true;
     }
+    if (workers < 1)  // x264 needs most of the cores; a graphics card's encoder leaves them free
+        workers = encoder == "libx264" ? max(min(3, hw - 1), hw / 3) : min(8, hw - 1);
+    workers = max(1, workers);
     std::mutex mu;
     std::condition_variable cv;
     std::deque<std::shared_ptr<Job>> order, ready;
@@ -2461,8 +2577,14 @@ int main(int argc, char** argv) {
                     j = ready.front();
                     ready.pop_front();
                 }
-                if (!j->f->same)
+                if (!j->f->same) {
+                    for (auto& v : j->v) {
+                        AVFrame* f = Decoder::fix(v.second, S.vids[v.first.first]);
+                        av_frame_free(&v.second);
+                        v.second = f;
+                    }
                     compose(*j);
+                }
                 {
                     std::lock_guard<std::mutex> l(mu);
                     j->done = true;
@@ -2472,7 +2594,8 @@ int main(int argc, char** argv) {
         });
     std::atomic<int> encoded{0};
     std::thread enc([&] {
-        std::unique_ptr<Encoder> e(noenc ? 0 : new Encoder(argv[2], preset.c_str(), crf.c_str(), min(hw, 6), limits));
+        std::unique_ptr<Encoder> e(
+            noenc ? 0 : new Encoder(argv[2], preset.c_str(), crf.c_str(), max(min(hw, 6), hw / 2), limits, encoder));
         AVFrame* last = 0;
         for (int n = 0; n < S.n; n++) {
             std::shared_ptr<Job> j;
@@ -2496,6 +2619,10 @@ int main(int argc, char** argv) {
                 encoded = n + 1;
             }
             cv.notify_all();
+            if (e && (100LL * (n + 1)) / S.n != (100LL * n) / S.n) {
+                printf("frame %d\n", n + 1);
+                fflush(stdout);
+            }
         }
         av_frame_free(&last);
         if (e)

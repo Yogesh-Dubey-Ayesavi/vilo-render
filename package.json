@@ -1,12 +1,24 @@
 {
   "name": "vilo-render",
-  "version": "0.1.0-alpha.2",
-  "description": "Renders HTML video compositions to MP4 on the CPU. Chrome draws each layer once; a native compositor makes the frames.",
+  "version": "0.1.0-alpha.3",
+  "description": "Make videos in code. A fast, CPU-first renderer for Node.js that needs no GPU.",
+  "keywords": [
+    "video",
+    "mp4",
+    "render",
+    "ffmpeg",
+    "html",
+    "css",
+    "animation",
+    "captions"
+  ],
   "author": "Yogesh Dubey",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/Yogesh-Dubey-Ayesavi/vilo-render.git"
   },
+  "homepage": "https://github.com/Yogesh-Dubey-Ayesavi/vilo-render#readme",
+  "bugs": "https://github.com/Yogesh-Dubey-Ayesavi/vilo-render/issues",
   "license": "UNLICENSED",
   "type": "module",
   "engines": {
@@ -35,7 +47,8 @@
     "test": "node --test test/render.test.js test/video.test.js test/hyperframes.test.js",
     "format": "prettier --write . && clang-format -i native/cpu.cpp",
     "format:check": "prettier --check . && clang-format --dry-run --Werror native/cpu.cpp",
-    "format:swift": "swift format -i native/gpu.swift"
+    "format:swift": "swift format -i native/gpu.swift",
+    "typecheck": "tsc --noEmit --strict --target esnext --module nodenext --types '' test/types.ts"
   },
   "dependencies": {
     "puppeteer-core": "25.19.0"
@@ -50,6 +63,7 @@
   },
   "devDependencies": {
     "clang-format-node": "4.0.7",
-    "prettier": "3.10.3"
+    "prettier": "3.10.3",
+    "typescript": "7.1.2"
   }
 }

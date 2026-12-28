@@ -1,7 +1,6 @@
 // Puts the files a video uses into one folder, under names that are safe in a web page.
 import { copyFileSync, existsSync, linkSync, mkdirSync, statSync } from "node:fs";
 import { extname, join, resolve } from "node:path";
-import { probe } from "./footage.js";
 import { run } from "./run.js";
 
 export function findFile(path) {
@@ -43,16 +42,15 @@ export class Assets {
     }
 }
 
-/** Length in seconds, whether the file has sound, and the shape of its picture (width / height), if it has one. */
+/** Length in seconds, and what the file has. */
 export async function inspect(path) {
     const file = findFile(path);
     const args = ["-v", "error", "-show_entries", "stream=codec_type:format=duration", "-of", "json", file];
     const { streams = [], format = {} } = JSON.parse(await run("ffprobe", args));
     const has = (type) => streams.some((s) => s.codec_type === type);
-    const picture = has("video") ? await probe(file) : null;
     return {
         duration: Number(format.duration) || 0,
         sound: has("audio"),
-        shape: picture ? picture.w / picture.h : null,
+        picture: has("video"),
     };
 }

@@ -49,11 +49,18 @@ export async function handOver(options, reasons, tell) {
     if (!command) throw new Error(`this engine cannot do: ${why}. HyperFrames can, but it is not installed`);
     const began = Date.now();
     tell("rendering with HyperFrames: " + why);
-    await run(command, toArguments({ ...options, json: undefined }), { signal: options.signal, onLine: tell });
+    await run(command, toArguments({ ...options, json: undefined }), {
+        signal: options.signal,
+        onLine: (line) => {
+            const progress = /^@hf-progress .*"pct":([\d.]+)/.exec(line)?.[1];
+            if (progress) tell("rendering", progress / 100);
+            else tell(line);
+        },
+    });
     return {
         renderer: "hyperframes",
         output: options.output,
-        total_s: +((Date.now() - began) / 1000).toFixed(2),
-        notes: [`HyperFrames rendered this, because of: ${why}`],
+        totalTime: +((Date.now() - began) / 1000).toFixed(2),
+        warnings: [`HyperFrames rendered this, because of: ${why}`],
     };
 }

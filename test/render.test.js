@@ -3,10 +3,9 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import { render } from "../src/index.js";
 import { fromArguments, needsHyperframes, toArguments } from "../src/options.js";
 import { unsupported } from "../src/features.js";
-import { frames, hasSound, loudness, similarity, workspace } from "./tools.js";
+import { frames, gpu, hasSound, length, loudness, render, similarity, workspace } from "./tools.js";
 
 let work;
 before(() => {
@@ -44,13 +43,15 @@ for (const [name, start, end, fps, count] of [
         assert.equal(report.renderer, "vilo-render");
         assert.equal(report.frames, count);
         assert.equal(frames(ours), count);
-        assert.equal(reference.full_page_frames, count);
+        assert.ok(Math.abs(length(ours) - (end - start)) < 0.05, `the video lasts ${length(ours)} s`);
+        assert.equal(report.encoder === "libx264", !gpu);
+        assert.equal(reference.fullPageFrames, count);
         const like = similarity(ours, chrome);
-        console.log(tag, JSON.stringify({ ...like, captures: report.chrome_captures, whole: report.full_page_frames }));
+        console.log(tag, JSON.stringify({ ...like, captures: report.screenshots, whole: report.fullPageFrames }));
         assert.ok(like.worst > 0.95, `worst frame ${like.worst}`);
-        if (name === "layers") assert.ok(report.full_page_frames < count, "no frame was built from layers");
+        if (name === "layers") assert.ok(report.fullPageFrames < count, "no frame was built from layers");
         if (name === "nested") {
-            assert.equal(report.sound_clips, 4);
+            assert.equal(report.audioTracks, 4);
             assert.ok(hasSound(ours) && loudness(ours) > -40);
         }
     });
@@ -66,8 +67,8 @@ test("missing footage and sound are named, or stop the render when asked", async
     assert.equal(report.frames, 6);
     for (const file of ["none.mp4", "gone.wav"])
         assert.ok(
-            report.notes.some((n) => n.includes(file)),
-            report.notes.join("; "),
+            report.warnings.some((n) => n.includes(file)),
+            report.warnings.join("; "),
         );
     rmSync(output);
     await assert.rejects(render({ dir, output, bestEffort: false }), /none\.mp4/);
@@ -94,7 +95,7 @@ test("what the engine cannot do goes to HyperFrames, with the same options, or i
     const words = () => readFileSync(join(bin, "words"), "utf8").trim().split("\n");
     const byPage = await render({ dir, output, fps: 60, quality: "high" });
     assert.equal(byPage.renderer, "hyperframes");
-    assert.match(byPage.notes[0], /page variables/);
+    assert.match(byPage.warnings[0], /page variables/);
     assert.deepEqual(words().slice(0, 1), ["render"]);
     for (const w of ["--fps=60", "--quality=high", `--output=${output}`])
         assert.ok(words().includes(w), words().join(" "));
@@ -104,7 +105,7 @@ test("what the engine cannot do goes to HyperFrames, with the same options, or i
         format: "gif",
         gifLoop: 2,
     });
-    assert.match(byOption.notes[0], /--format/);
+    assert.match(byOption.warnings[0], /--format/);
     assert.ok(words().includes("--gif-loop=2"));
 });
 
@@ -168,10 +169,29 @@ test("wrong values are refused before anything starts", async () => {
     assert.ok(!existsSync(good.output));
 });
 
+test("graphics hardware is used when it works, and asking for it is an error when it does not", async () => {
+    const dir = page("auto", "<b>hello</b>");
+    const report = await render({ dir, output: join(work, "auto.mp4"), gpu: undefined });
+    assert.equal(frames(report.output), 6);
+    assert.deepEqual(report.warnings, []);
+    const required = render({ dir, output: join(work, "required.mp4"), gpu: true });
+    if (report.encoder === "libx264") await assert.rejects(required, /--gpu cannot be used/);
+    else assert.equal((await required).encoder, report.encoder);
+    await assert.rejects(render({ dir, gpu: true, crf: 18 }), /leave out --gpu/);
+    console.log("automatic:", report.encoder);
+});
+
 test("the default file name, encoder limits and stopping", async () => {
     const dir = page("small", "<b>hello</b>", { duration: 2 });
-    const report = await render({ dir, keyframeInterval: 0.5, videoBitrate: "300k", maxBitrate: "400k" });
+    const report = await render({
+        dir,
+        gpu: undefined,
+        keyframeInterval: 0.5,
+        videoBitrate: "300k",
+        maxBitrate: "400k",
+    });
     assert.match(report.output, /small\/renders\/small_\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d\.mp4$/);
+    assert.equal(report.encoder, "libx264");
     assert.equal(frames(report.output), 60);
     assert.equal(hasSound(report.output), false);
     const stop = new AbortController();
