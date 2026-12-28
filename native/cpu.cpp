@@ -180,6 +180,7 @@ struct Pic {
     std::mutex mu;
     std::map<int, std::shared_ptr<Lay>> placed;
     vector<std::shared_ptr<Pic>> mips;
+    std::atomic<int> uses{0};           // frames that still need it, when the video is made in parts
     std::shared_ptr<vector<Ink>> inks;  // drawn here from outlines; `px` is filled only when it is needed
 };
 
@@ -190,6 +191,15 @@ static inline void yuv(double r, double g, double b, double& Y, double& U, doubl
     U = 128 + (b - y) / 1.8556 * 224 / 255;
     V = 128 + (r - y) / 1.5748 * 224 / 255;
 }
+
+// One screenshot often holds several layers. Threads that need the same one at the same time share it.
+struct Sheet {
+    std::mutex mu;
+    std::weak_ptr<AVFrame> f;
+};
+
+static std::map<int, Sheet> sheetFiles;
+static thread_local std::shared_ptr<AVFrame> lastSheet;
 
 // ---------------------------------------------------------------- parsing
 struct Tok {
@@ -391,6 +401,7 @@ static void readScene(const char* file) {
         if (k == "sheet") {
             int i = t.i();
             S.sheets[i] = decode(t.s());
+            sheetFiles[i];
         } else if (k == "pic") {
             int i = t.i();
             if ((int)S.pics.size() <= i)
@@ -477,21 +488,20 @@ static AVFrame* readImage(const string& path) {
     return fr;
 }
 
-static struct {
-    int id = -1;
-    AVFrame* f = 0;
-} sheetC;
-
-static AVFrame* sheet(int id) {
-    if (sheetC.id != id) {
-        av_frame_free(&sheetC.f);
-        sheetC.f = readImage(S.sheets[id]);
-        sheetC.id = id;
+static const AVFrame* sheet(int id) {
+    Sheet& s = sheetFiles.at(id);
+    std::lock_guard<std::mutex> g(s.mu);
+    auto f = s.f.lock();
+    if (!f) {
+        f = std::shared_ptr<AVFrame>(readImage(S.sheets[id]), [](AVFrame* p) { av_frame_free(&p); });
+        s.f = f;
     }
-    return sheetC.f;
+    lastSheet = f;
+    return f.get();
 }
 
 static void loadPic(Pic& p) {
+    std::lock_guard<std::mutex> g(p.mu);
     if (p.loaded)
         return;
     if (p.inks) {
@@ -504,7 +514,7 @@ static void loadPic(Pic& p) {
     p.px.assign((size_t)p.w * p.h, 0);
     int minA = 255;
     for (const Tile& t : p.tiles) {
-        AVFrame* f = sheet(t.sheet);
+        const AVFrame* f = sheet(t.sheet);
         int bpp = f->format == AV_PIX_FMT_RGBA ? 4 : 3;
         for (int y = 0; y < t.h && t.sy + y < f->height; y++) {
             const u8* s = f->data[0] + (size_t)(t.sy + y) * f->linesize[0] + t.sx * bpp;
@@ -2264,6 +2274,7 @@ struct Encoder {
     AVCodecContext* cc = 0;
     AVStream* st = 0;
     AVPacket* pk = av_packet_alloc();
+    vector<AVPacket*> kept;  // the packets, when there is no file to write them to
     bool nv12 = false, upload = false;
     int packets = 0;
     int64_t n = 0;
@@ -2275,7 +2286,6 @@ struct Encoder {
 
     Encoder(const char* path, const char* preset, const char* crf, int threads, const Limits& limits,
             const string& name) {
-        avformat_alloc_output_context2(&oc, 0, "mp4", path);
         const AVCodec* cd = avcodec_find_encoder_by_name(name.c_str());
         if (!cd)
             die("this FFmpeg has no " + name);
@@ -2294,8 +2304,7 @@ struct Encoder {
             cc->thread_count = threads;
         else
             hardware(name, atof(crf), limits.bitrate > 0);
-        if (oc->oformat->flags & AVFMT_GLOBALHEADER)
-            cc->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
+        cc->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
         if (name == "libx264")
             av_opt_set(cc->priv_data, "preset", preset, 0);
         if (limits.bitrate)
@@ -2310,10 +2319,16 @@ struct Encoder {
             av_opt_set(cc->priv_data, "x264-params", "rc-lookahead=10:sync-lookahead=0", 0);
         if (avcodec_open2(cc, cd, 0) < 0)
             die("cannot start " + name);
+        if (path)
+            open(path);
+    }
+
+    void open(const char* path) {
+        avformat_alloc_output_context2(&oc, 0, "mp4", path);
         st = avformat_new_stream(oc, 0);
         avcodec_parameters_from_context(st->codecpar, cc);
         st->time_base = cc->time_base;
-        st->avg_frame_rate = fr;
+        st->avg_frame_rate = cc->framerate;
         if (avio_open(&oc->pb, path, AVIO_FLAG_WRITE) < 0)
             die("cannot write output");
         if (avformat_write_header(oc, 0) < 0)
@@ -2389,14 +2404,23 @@ struct Encoder {
 
     void drain() {
         while (avcodec_receive_packet(cc, pk) == 0) {
-            av_packet_rescale_ts(pk, cc->time_base, st->time_base);
-            if (!pk->duration)
-                pk->duration = av_rescale_q(1, cc->time_base, st->time_base);
-            pk->stream_index = 0;
-            packets++;
-            if (av_interleaved_write_frame(oc, pk) < 0)
-                die("write failed");
+            if (oc)
+                write(pk);
+            else {
+                kept.push_back(av_packet_alloc());
+                av_packet_move_ref(kept.back(), pk);
+            }
         }
+    }
+
+    void write(AVPacket* p) {
+        av_packet_rescale_ts(p, cc->time_base, st->time_base);
+        if (!p->duration)
+            p->duration = av_rescale_q(1, cc->time_base, st->time_base);
+        p->stream_index = 0;
+        packets++;
+        if (av_interleaved_write_frame(oc, p) < 0)
+            die("write failed");
     }
 
     void put(const AVFrame* f) {
@@ -2413,8 +2437,21 @@ struct Encoder {
     void end() {
         avcodec_send_frame(cc, 0);
         drain();
+        if (oc)
+            finish();
+    }
+
+    void finish() {
         av_write_trailer(oc);
         avio_closep(&oc->pb);
+    }
+
+    ~Encoder() {
+        for (AVPacket*& p : kept)
+            av_packet_free(&p);
+        av_packet_free(&pk);
+        avcodec_free_context(&cc);
+        avformat_free_context(oc);
     }
 };
 
@@ -2580,6 +2617,122 @@ static int probe(const string& name, const char* path) {
     return 0;
 }
 
+#ifndef VULKAN
+// The video in parts that start at keyframes. A few threads each decode, combine and encode a part, and the parts are
+// joined without encoding again. x264's own threads wait for each other, so this is about a tenth faster. It is only
+// used without footage: with footage, starting to read the files in several places costs more than it gains.
+static void renderParts(const char* path, const char* preset, const char* crf, const Encoder::Limits& limits,
+                        const vector<int>& starts, int together, int threads) {
+    const int parts = (int)starts.size() - 1;
+    auto source = [](int n) {
+        while (S.frames[n].same)
+            n--;
+        return n;
+    };
+    auto pics = [](const Frame& f, const std::function<void(Pic&)>& fn) {
+        eachPic(f.ops, [&](int p) { fn(*S.pics[p]); });
+        if (f.full >= 0)
+            fn(*S.pics[f.full]);
+    };
+    for (int i = 0; i < parts; i++)
+        for (int n = starts[i]; n < starts[i + 1]; n++)
+            if (n == starts[i] || !S.frames[n].same)
+                pics(S.frames[source(n)], [](Pic& p) { p.uses++; });
+    vector<std::unique_ptr<Encoder>> made(parts);
+    std::mutex mu;
+    std::condition_variable cv;
+    std::atomic<int> next{0};
+    int encoded = 0;
+    vector<std::thread> pool;
+    for (int w = 0; w < min(together, parts); w++)
+        pool.emplace_back([&] {
+            for (int i; (i = next++) < parts;) {
+                auto e = std::make_unique<Encoder>(nullptr, preset, crf, threads, limits, "libx264");
+                std::map<int, std::unique_ptr<Decoder>> decoders;
+                AVFrame* last = 0;
+                for (int n = starts[i]; n < starts[i + 1]; n++) {
+                    if (!last || !S.frames[n].same) {
+                        Job j;
+                        j.n = source(n);
+                        j.f = &S.frames[j.n];
+                        eachVideo(j.f->ops, [&](const Op& o) {
+                            if (j.v.count({o.id, o.src}))
+                                return;
+                            auto& d = decoders[o.id];
+                            if (!d)
+                                d.reset(new Decoder(S.vids[o.id], 1));
+                            if (AVFrame* f = d->at(o.src)) {
+                                j.v[{o.id, o.src}] = Decoder::fix(f, S.vids[o.id]);
+                                av_frame_free(&f);
+                            }
+                        });
+                        for (auto d = decoders.begin(); d != decoders.end();)
+                            d = S.vids[d->first].last < n ? decoders.erase(d) : std::next(d);
+                        pics(*j.f, loadPic);
+                        compose(j);
+                        pics(*j.f, [](Pic& p) {
+                            if (!--p.uses)
+                                freePic(p);
+                        });
+                        for (auto& v : j.v)
+                            av_frame_free(&v.second);
+                        av_frame_free(&last);
+                        last = j.out;
+                    }
+                    e->put(last);
+                    std::lock_guard<std::mutex> l(mu);
+                    encoded++;
+                    if (100LL * encoded / S.n != 100LL * (encoded - 1) / S.n) {
+                        printf("frame %d\n", encoded);
+                        fflush(stdout);
+                    }
+                }
+                av_frame_free(&last);
+                lastSheet.reset();
+                e->end();
+                std::lock_guard<std::mutex> l(mu);
+                made[i] = std::move(e);
+                cv.notify_all();
+            }
+        });
+    std::unique_ptr<Encoder> file;
+    for (int i = 0; i < parts; i++) {
+        std::unique_ptr<Encoder> e;
+        {
+            std::unique_lock<std::mutex> l(mu);
+            cv.wait(l, [&] { return !!made[i]; });
+            e = std::move(made[i]);
+        }
+        const bool first = !file;
+        if (first)
+            e->open(path);
+        Encoder& out = first ? *e : *file;
+        for (AVPacket* p : e->kept) {
+            p->pts += starts[i];
+            p->dts += starts[i];
+            out.write(p);
+        }
+        if (first)
+            file = std::move(e);
+    }
+    file->finish();
+    for (auto& t : pool)
+        t.join();
+}
+
+// Where the parts start. x264 begins a new part after 250 frames anyway, and short ones make the file larger.
+static vector<int> cutParts(int together, int keyframes) {
+    int length = min(250, max(48, (S.n + together - 1) / together));
+    if (keyframes)
+        length = (length + keyframes - 1) / keyframes * keyframes;
+    const int parts = (S.n + length - 1) / length;
+    vector<int> starts;
+    for (int i = 0; i <= parts; i++)
+        starts.push_back(keyframes ? min(S.n, i * length) : (int)((int64_t)S.n * i / parts));
+    return starts;
+}
+#endif
+
 int main(int argc, char** argv) {
     av_log_set_level(AV_LOG_ERROR);
     if (argc == 4 && string(argv[1]) == "--probe")
@@ -2625,6 +2778,7 @@ int main(int argc, char** argv) {
         else if (a == "--no-encode")
             noenc = true;
     }
+    const int given = workers;
 #ifdef VULKAN
     if (workers < 1)
         workers = 2;  // they mostly wait for the card
@@ -2632,6 +2786,17 @@ int main(int argc, char** argv) {
     if (workers < 1)  // x264 needs most of the cores; a graphics card's encoder leaves them free
         workers = encoder == "libx264" ? max(min(3, hw - 1), hw / 3) : min(8, hw - 1);
     workers = max(1, workers);
+#ifndef VULKAN
+    if (encoder == "libx264" && !noenc && !given && !limits.bitrate && !limits.highest && S.vids.empty()) {
+        // each part needs memory for about sixty frames
+        const int fit = (int)max(1., 8 * 1080. * 1920 / ((double)S.w * S.h)), together = min(fit, max(2, hw / 2));
+        const vector<int> starts = cutParts(together, limits.keyframes);
+        if (hw > 1 && together > 1 && (int)starts.size() > together) {
+            renderParts(argv[2], preset.c_str(), crf.c_str(), limits, starts, together, max(1, hw / together));
+            return 0;
+        }
+    }
+#endif
     std::mutex mu;
     std::condition_variable cv;
     std::deque<std::shared_ptr<Job>> order, ready;
@@ -2748,7 +2913,7 @@ int main(int argc, char** argv) {
         }
         cv.notify_all();
     }
-    av_frame_free(&sheetC.f);
+    lastSheet.reset();
     enc.join();
     {
         std::lock_guard<std::mutex> l(mu);
