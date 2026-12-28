@@ -8,6 +8,7 @@
 
 [![Tests](https://github.com/Yogesh-Dubey-Ayesavi/vilo-render/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/Yogesh-Dubey-Ayesavi/vilo-render/actions/workflows/test.yml)
 
+![Status: alpha](https://img.shields.io/badge/Status-alpha-E63B2E)
 ![Node.js 22+](https://img.shields.io/badge/Node.js-22+-101014)
 ![C++](https://img.shields.io/badge/C++-compositor-101014)
 ![FFmpeg](https://img.shields.io/badge/FFmpeg-4.4+-101014)
@@ -15,6 +16,9 @@
 ![macOS and Linux](https://img.shields.io/badge/macOS_and_Linux-E63B2E)
 
 </div>
+
+> [!IMPORTANT]
+> **Alpha: this project is at an early stage.** Options and output may change between versions, and some pages will not render correctly yet. Check your videos before you publish them, and please [report what breaks](https://github.com/Yogesh-Dubey-Ayesavi/vilo-render/issues).
 
 ## Contents
 
