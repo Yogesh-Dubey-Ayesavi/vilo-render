@@ -19,7 +19,7 @@
   },
   "homepage": "https://github.com/Yogesh-Dubey-Ayesavi/vilo-render#readme",
   "bugs": "https://github.com/Yogesh-Dubey-Ayesavi/vilo-render/issues",
-  "license": "UNLICENSED",
+  "license": "MIT",
   "type": "module",
   "engines": {
     "node": ">=22"

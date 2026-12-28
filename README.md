@@ -8,6 +8,7 @@
 
 [![Tests](https://github.com/Yogesh-Dubey-Ayesavi/vilo-render/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/Yogesh-Dubey-Ayesavi/vilo-render/actions/workflows/test.yml)
 
+![License: MIT](https://img.shields.io/badge/License-MIT-101014)
 ![Status: alpha](https://img.shields.io/badge/Status-alpha-E63B2E)
 ![Node.js 22+](https://img.shields.io/badge/Node.js-22+-101014)
 ![C++](https://img.shields.io/badge/C++-compositor-101014)
@@ -414,4 +415,6 @@ Contributions are welcome, and you do not have to write code. A page that render
 
 ## License
 
-© Yogesh Dubey. No open-source license has been chosen yet.
+[MIT](LICENSE) © Yogesh Dubey. You can use, change and share it, also in commercial work, as long as you keep the license notice.
+
+FFmpeg, x264 and Chrome are installed separately and have their own licenses.
