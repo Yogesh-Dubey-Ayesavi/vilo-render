@@ -35,3 +35,4 @@ jobs:
           npx vilo-render --build
           cp -r "$GITHUB_WORKSPACE/test" node_modules/vilo-render/test
           node node_modules/vilo-render/test/render.test.js # node --test skips files in node_modules
+          node node_modules/vilo-render/test/video.test.js

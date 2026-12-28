@@ -603,6 +603,8 @@
                         nodes.add(e.el);
                         break;
                     }
+        // Chrome does not apply the mask of a hidden element, and in a capture everything around the layer is hidden.
+        for (const e of els) if (e.el.children.length && val(e, 0)[16] !== "none") nodes.add(e.el);
         const hasNode = new Set();
         for (const n of nodes) for (let p = n.parentElement; p; p = p.parentElement) hasNode.add(p);
         for (const e of els) if (hasNode.has(e.el) && !nodes.has(e.el) && nonDefault(val(e, 0))) nodes.add(e.el);

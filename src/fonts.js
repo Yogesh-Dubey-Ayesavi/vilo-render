@@ -6,10 +6,7 @@ import { pathToFileURL } from "node:url";
 
 /** dist: HyperFrames' program folder, or null. */
 export async function withFonts(html, dist, note) {
-    if (!dist) {
-        note("HyperFrames is not installed, so only the page's own fonts and the system's fonts were used");
-        return html;
-    }
+    if (!dist) return html;
     const source = readFileSync(join(dist, "fontLocalizeCli.js"), "utf8");
     const file = source.match(/import\s*\{[^}]*\binjectDeterministicFontFaces\b[^}]*\}\s*from\s*"([^"]+)"/)?.[1];
     if (!file || !existsSync(join(dist, file)))

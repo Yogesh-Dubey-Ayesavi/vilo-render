@@ -1,6 +1,6 @@
 {
   "name": "vilo-render",
-  "version": "0.1.0-alpha.1",
+  "version": "0.1.0-alpha.2",
   "description": "Renders HTML video compositions to MP4 on the CPU. Chrome draws each layer once; a native compositor makes the frames.",
   "author": "Yogesh Dubey",
   "repository": {
@@ -32,7 +32,7 @@
   ],
   "scripts": {
     "build": "node bin/vilo-render.js --build",
-    "test": "node --test test/render.test.js test/hyperframes.test.js",
+    "test": "node --test test/render.test.js test/video.test.js test/hyperframes.test.js",
     "format": "prettier --write . && clang-format -i native/cpu.cpp",
     "format:check": "prettier --check . && clang-format --dry-run --Werror native/cpu.cpp",
     "format:swift": "swift format -i native/gpu.swift"

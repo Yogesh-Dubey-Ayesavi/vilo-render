@@ -2,7 +2,7 @@
 
 # V I L O &nbsp; R E N D E R
 
-**A fast, CPU-first renderer that turns HTML, CSS and JavaScript into MP4 video.**
+**Make videos in code. A fast, CPU-first renderer for Node.js that needs no GPU.**
 
 [Quick start](#quick-start) · [How it works](#how-it-works) · [Node.js API](#nodejs-api) · [Contributing](#contributing)
 
@@ -40,7 +40,7 @@
 
 If you edit videos, you already know the idea: footage at the bottom, then titles, captions and logos stacked on top, each with its own timing and movement.
 
-Here the timeline is a web page. You place footage, text and audio with HTML, style them with CSS and animate them with CSS or GSAP. `vilo-render` composites that page and encodes it to an H.264 MP4.
+Here you do that in code. Add clips, text, textures and audio as layers, and `vilo-render` composites them and encodes an H.264 MP4. You can also design the video as a web page, with HTML, CSS and [GSAP](https://gsap.com).
 
 It is made for programmatic video: captioned reels, templates filled from data, or batch rendering on a server.
 
@@ -94,16 +94,204 @@ brew install ffmpeg pkg-config
 sudo apt install ffmpeg g++ pkg-config libavcodec-dev libavformat-dev libswscale-dev
 ```
 
-**2. Get `vilo-render`** and the browser it uses.
+**2. Add `vilo-render`** to your project, and the browser it uses.
 
 ```bash
-git clone https://github.com/Yogesh-Dubey-Ayesavi/vilo-render.git
-cd vilo-render
-npm install
+npm install github:Yogesh-Dubey-Ayesavi/vilo-render
 npx @puppeteer/browsers install chrome-headless-shell@stable --path ~/.cache/puppeteer
 ```
 
-**3. Make a video.** Create a folder called `my-video`, put a clip in it as `clip.mp4`, and save this as `index.html`:
+**3. Make a video.** Save this as `video.mjs` next to a clip called `clip.mp4`:
+
+```js
+import { createVideo } from "vilo-render";
+
+await createVideo({ width: 1080, height: 1920 })
+    .clip("clip.mp4")
+    .text("Hello, world", { start: 1, animate: "rise" })
+    .render("hello.mp4");
+```
+
+**4. Run it.**
+
+```bash
+node video.mjs
+```
+
+The first render takes a little longer, because it also compiles the engine.
+
+## Node.js API
+
+Build the video in code. You need no project folder and no HTML, only the paths of your files.
+
+```js
+import { createVideo } from "vilo-render";
+
+const report = await createVideo({ width: 1080, height: 1920 })
+    .clip("intro.mp4", { duration: 5 })
+    .clip("beach.mp4", { trim: 2, duration: 6, transition: 0.5 })
+    .texture("grain")
+    .text("Hello, world", { start: 1, duration: 3, animate: "rise", exit: "fade" })
+    .image("logo.png", { position: "top-right", width: 180 })
+    .audio("music.mp3", { volume: 0.4, fadeOut: 1 })
+    .render("out.mp4");
+
+console.log(report.total_s, report.notes);
+```
+
+Each call adds a layer on top of the ones before it. Clips play one after another. Everything else starts at 0 and lasts until the end, unless you give it a `start` and a `duration`, in seconds.
+
+### Layers
+
+| Method | Adds | Its own options |
+| --- | --- | --- |
+| `clip(file)` | Footage | `trim`, `speed`, `volume`, `muted`, `fadeIn`, `fadeOut`, `fit`, `transition` |
+| `image(file)` | A picture | `fit` |
+| `texture(name or file)` | `grain`, `paper`, `scanlines`, `vignette`, or your own image or footage | `fit`, `size` |
+| `shape("rectangle" or "circle")` | A colour or gradient shape | `fill` |
+| `text(words)` | A title | `font`, `size`, `weight`, `color`, `align`, `stroke`, `background`, `padding`, `by`, `stagger` |
+| `captions(lines)` | Timed captions, which can light up each word | `highlight`, and the text options |
+| `group(build)` | Several layers that move and fade as one | |
+| `html(markup)` | Any HTML, for everything else | |
+| `audio(file)` | Music, voice or effects | `trim`, `speed`, `volume`, `fadeIn`, `fadeOut`, `loop` |
+
+All of them except `audio` also take:
+
+| To change | Options |
+| --- | --- |
+| Time | `start`, `duration` |
+| Place and size | `position` such as `"bottom-left"`, or `x` and `y`; `margin`, `width`, `height`, `rotate`, `scale` |
+| Look | `opacity`, `blend`, `blur`, `brightness`, `contrast`, `saturation`, `grayscale`, `radius`, `border`, `shadow`, `mask`, `css` |
+| Movement | `animate` and `exit`: `fade`, `rise`, `drop`, `left`, `right`, `zoom`, `pop` or `blur`; `keyframes` for your own |
+
+### Examples
+
+**Texture and light leak**
+
+```js
+video
+    .texture("paper", { opacity: 0.4 })
+    .texture("light-leak.mp4", { blend: "screen", opacity: 0.8 });
+```
+
+**Keyframes**
+
+```js
+video.image("photo.jpg", {
+    keyframes: [
+        { at: 0, scale: 1 },
+        { at: 5, scale: 1.2, x: -40, ease: "out" },
+    ],
+});
+```
+
+**A group:** a card that slides in with its text
+
+```js
+video.group(
+    (card) => {
+        card.shape("rectangle", { fill: "#14213d", radius: 32 });
+        card.text("New episode", { size: 64 });
+    },
+    { start: 2, duration: 4, width: 800, height: 240, position: "bottom", animate: "left", exit: "fade" },
+);
+```
+
+**Captions that follow the voice**
+
+```js
+video.captions([
+    {
+        words: [
+            { text: "Hello", start: 0.2, end: 0.6 },
+            { text: "world", start: 0.6, end: 1.1 },
+        ],
+    },
+]);
+```
+
+**Many versions from data**
+
+```js
+for (const name of ["Asha", "Ravi", "Meera"]) {
+    await createVideo({ width: 1080, height: 1920 })
+        .clip("intro.mp4")
+        .text(`Hello, ${name}`, { animate: "pop" })
+        .render(`out/${name}.mp4`);
+}
+```
+
+**Show progress and allow cancelling**
+
+```js
+const controller = new AbortController();
+await video.render("out.mp4", {
+    quality: "high",
+    onProgress: ({ seconds, step }) => console.log(seconds.toFixed(1), step),
+    signal: controller.signal, // controller.abort() stops the render
+});
+```
+
+`font(name, file)` adds a font file. A misspelt option or a missing file stops with an error that says what is wrong.
+
+### The report
+
+`render()` returns a report. If it fails, it throws an error that says why, and no half-finished video is left behind.
+
+| Field | Meaning |
+| --- | --- |
+| `output` | Path of the finished video |
+| `total_s` | Render time in seconds |
+| `frames`, `duration_s` | Length of the video |
+| `full_page_frames` | Frames that fell back to a full Chrome screenshot. Fewer is faster |
+| `notes` | Warnings: missing files, page errors, slow parts |
+
+### From a web page
+
+If you already have a page, or want full control of the HTML, render its folder:
+
+```js
+import { render } from "vilo-render";
+await render({ dir: "my-video", output: "out.mp4" });
+```
+
+[Building a video page](#building-a-video-page) explains how to write one. `video.save("my-video")` turns a video built in code into such a folder.
+
+## Command line
+
+This renders a [page's folder](#building-a-video-page):
+
+```bash
+npx vilo-render render my-video -o out.mp4 --quality high --fps 30
+```
+
+Add `--json` to print the report as JSON, so other programs can read it.
+
+## Options
+
+`render()` and the command line take the same options. On the command line, use dashes: `videoBitrate` becomes `--video-bitrate`.
+
+| Option | What it does | If left out |
+| --- | --- | --- |
+| `dir` | The folder with your `index.html`. Not needed with `createVideo`. On the command line, just write its path | The current folder |
+| `output` | Where the video goes | `renders/` in your folder |
+| `quality` | `draft`, `looks`, `standard`, `delivery` or `high` | `looks` |
+| `fps` | Frames per second | 30, or the page's own setting |
+| `start`, `end` | Render only this part, in seconds | The whole video |
+| `crf` or `videoBitrate` | x264 CRF, or a target bitrate such as `10M` | Set by `quality` |
+| `workers` | Number of CPU threads for compositing | Automatic |
+| `gpu` | Composite and encode on the GPU (Mac only) | Off |
+| `bestEffort` | `false` stops the render if a file is missing | Carries on and tells you |
+| `onProgress` | A function called at each step (API only) | |
+| `signal` | An `AbortSignal` that stops the render (API only) | |
+
+`--help` lists every option, and [`src/index.d.ts`](src/index.d.ts) has their types.
+
+## Building a video page
+
+This is for designing a video in HTML yourself. With `createVideo` you can skip it.
+
+Make a folder with your files and an `index.html`:
 
 ```html
 <!doctype html>
@@ -119,104 +307,6 @@ npx @puppeteer/browsers install chrome-headless-shell@stable --path ~/.cache/pup
   <h1 data-start="1" data-duration="4">Hello, world</h1>
 </div>
 ```
-
-**4. Render it.**
-
-```bash
-node bin/vilo-render.js render my-video -o hello.mp4
-```
-
-The first render takes a little longer, because it also compiles the engine.
-
-## Node.js API
-
-Install it in your project straight from GitHub:
-
-```bash
-npm install github:Yogesh-Dubey-Ayesavi/vilo-render
-```
-
-One function does the work. Give it a project folder and it returns a report.
-
-```js
-import { render } from "vilo-render";
-
-const report = await render({ dir: "my-video", output: "out.mp4" });
-console.log(`${report.frames} frames in ${report.total_s} s`, report.notes);
-```
-
-**Show progress and allow cancelling**
-
-```js
-const controller = new AbortController();
-// call controller.abort() to stop the render
-
-await render({
-    dir: "my-video",
-    output: "out.mp4",
-    quality: "high",
-    fps: 60,
-    onProgress: ({ seconds, step }) => console.log(`${seconds.toFixed(1)} s  ${step}`),
-    signal: controller.signal,
-});
-```
-
-**Render several versions from data**
-
-```js
-import { cp, readFile, writeFile } from "node:fs/promises";
-import { render } from "vilo-render";
-
-for (const name of ["Asha", "Ravi", "Meera"]) {
-    const dir = `builds/${name}`;
-    await cp("my-video", dir, { recursive: true });
-    const page = await readFile(`${dir}/index.html`, "utf8");
-    await writeFile(`${dir}/index.html`, page.replace("Hello, world", `Hello, ${name}`));
-    await render({ dir, output: `out/${name}.mp4` });
-}
-```
-
-If a render fails, the promise rejects with an error that says why, and no half-finished video is left behind. To compile the native code ahead of time, for example in a server image, call `build()`.
-
-**The report**
-
-| Field | Meaning |
-| --- | --- |
-| `output` | Path of the finished video |
-| `total_s` | Render time in seconds |
-| `frames`, `duration_s` | Length of the video |
-| `full_page_frames` | Frames that fell back to a full Chrome screenshot. Fewer is faster |
-| `notes` | Warnings: missing files, page errors, slow parts |
-
-## Command line
-
-```bash
-npx vilo-render render my-video -o out.mp4 --quality high --fps 30
-```
-
-Add `--json` to print the report as JSON, so other programs can read it.
-
-## Options
-
-The API and the command line take the same options. On the command line, use dashes: `videoBitrate` becomes `--video-bitrate`.
-
-| Option | What it does | If left out |
-| --- | --- | --- |
-| `dir` | The folder with your `index.html`. On the command line, just write its path | The current folder |
-| `output` | Where the video goes | `renders/` in your folder |
-| `quality` | `draft`, `looks`, `standard`, `delivery` or `high` | `looks` |
-| `fps` | Frames per second | 30, or the page's own setting |
-| `start`, `end` | Render only this part, in seconds | The whole video |
-| `crf` or `videoBitrate` | x264 CRF, or a target bitrate such as `10M` | Set by `quality` |
-| `workers` | Number of CPU threads for compositing | Automatic |
-| `gpu` | Composite and encode on the GPU (Mac only) | Off |
-| `bestEffort` | `false` stops the render if a file is missing | Carries on and tells you |
-| `onProgress` | A function called at each step (API only) | |
-| `signal` | An `AbortSignal` that stops the render (API only) | |
-
-`--help` lists every option, and [`src/index.d.ts`](src/index.d.ts) has their types.
-
-## Building a video page
 
 One outer element holds the video. Everything timed goes inside it.
 
@@ -248,6 +338,7 @@ For GSAP, create a paused timeline and register it: `window.__timelines = { main
 ```text
 bin/vilo-render.js   The command
 src/render.js        Runs the steps in order. Start reading here
+src/video.js         createVideo: turns layers into a page
 src/options.js       Every option and its checks
 src/page.js          Runs in Chrome: finds the layers and records their animation
 src/sound.js         Mixes the audio

@@ -74,7 +74,8 @@ export const pictures = (meta, time, count, fps, pattern) =>
         "-i",
         meta.file,
         "-vf",
-        `fps=${fps}:start_time=0,scale=in_color_matrix=${matrixName(meta)}`,
+        // Through RGB, because a JPEG made straight from the footage keeps the wrong colour matrix.
+        `fps=${fps}:start_time=0,scale=in_color_matrix=${matrixName(meta)},format=rgb24`,
         "-frames:v",
         String(count),
         "-q:v",
