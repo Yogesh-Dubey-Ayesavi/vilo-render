@@ -157,14 +157,19 @@ class Face {
     }
 }
 
+/** Makes Chrome list the installed fonts, which it does beside its other work. Later questions are answered at once. */
+export async function listFonts(page, cdp, origin) {
+    await cdp.send("Browser.grantPermissions", { permissions: ["localFonts"], origin });
+    await page.evaluate(() => void queryLocalFonts({ postscriptNames: ["-"] }).catch(() => {}));
+}
+
 /** Finds the font files Chrome used. Returns one Face for each name, or null where the font cannot be used here. */
-async function faces(names, page, cdp, origin) {
+async function faces(names, page, cdp) {
     const web = [];
     cdp.on("CSS.fontsUpdated", ({ font }) => font && web.push(font));
     await cdp.send("DOM.enable");
     await cdp.send("CSS.enable");
     await cdp.send("DOM.getDocument", { depth: 0 });
-    await cdp.send("Browser.grantPermissions", { permissions: ["localFonts"], origin }).catch(() => {});
     const files = new Map();
     const open = (key, name, read) => {
         if (!files.has(key))
@@ -235,10 +240,8 @@ async function faces(names, page, cdp, origin) {
 }
 
 /** drawings: what L.drawings() in page.js returned. Gives the scene file's lines, and the layers they replace. */
-export async function outlines({ fonts, pictures }, page, cdp, origin) {
-    const found = new Map(
-            fonts.length ? (await faces(fonts, page, cdp, origin)).map((face, i) => [fonts[i], face]) : [],
-        ),
+export async function outlines({ fonts, pictures }, page, cdp) {
+    const found = new Map(fonts.length ? (await faces(fonts, page, cdp)).map((face, i) => [fonts[i], face]) : []),
         lines = [],
         pics = new Map(), // picture -> its line
         failed = new Set(),

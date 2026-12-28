@@ -27,7 +27,7 @@ import * as footage from "./footage.js";
 import { findPackage, handOver } from "./hyperframes.js";
 import { build, buildVulkan } from "./native.js";
 import { frameRate, needsHyperframes, settings } from "./options.js";
-import { outlines } from "./outlines.js";
+import { listFonts, outlines } from "./outlines.js";
 import { run } from "./run.js";
 import { serve } from "./server.js";
 import { join as joinFiles, mix } from "./sound.js";
@@ -265,13 +265,15 @@ async function work(opt, mark, note, notes, cleanup) {
         }),
     );
     for (const m of meta) if (!m.file) missing(m.unsupported);
-    await page.evaluate((o) => window.__layers.analyse(o), { fps, start, frames: N, w, h });
+    const cdp = await page.createCDPSession(),
+        fromOutlines = !opt.reference && gpu !== "metal"; // these programs can draw text and shapes themselves
+    const { texts } = await page.evaluate((o) => window.__layers.analyse(o), { fps, start, frames: N, w, h });
+    if (texts && fromOutlines) await listFonts(page, cdp, new URL(server.address).origin).catch(() => {});
     await page.evaluate((m) => window.__layers.record(m), meta);
     mark("page analysed", 0.1);
 
     /* ---------- one picture of each layer ---------- */
-    const cdp = await page.createCDPSession(),
-        sheets = [],
+    const sheets = [],
         picLines = [];
     let captures = 0;
     const frame = { x: 0, y: 0, width: w, height: h };
@@ -293,10 +295,10 @@ async function work(opt, mark, note, notes, cleanup) {
     };
     let outlineLines = [],
         drawn = []; // the layers the native programs draw from outlines
-    if (!opt.reference && opt.outlines !== false && gpu !== "metal") {
+    if (fromOutlines) {
         const drawings = await page.evaluate(() => window.__layers.drawings());
         if (drawings.pictures.length) {
-            const made = await outlines(drawings, page, cdp, new URL(server.address).origin);
+            const made = await outlines(drawings, page, cdp);
             outlineLines = made.lines;
             for (const [id, line] of made.pics) picLines[id] = line;
             drawn = made.slices;

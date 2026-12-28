@@ -847,7 +847,12 @@
             htmlTouched,
             tm,
         };
-        return { layers: slices.length, nodes: nodes.size };
+        // Listing the installed fonts takes Chrome a while. It can do that while the frames are recorded.
+        const texts = slices.some(
+            (s) =>
+                s.kind === "picture" && s.members.some((m) => m.fr && m.contentVaries && m.el instanceof HTMLElement),
+        );
+        return { layers: slices.length, nodes: nodes.size, texts };
     };
 
     /* ---------- per-frame values ---------- */
