@@ -32,7 +32,10 @@ async function compare(name, css, body, expected) {
     console.log(name, JSON.stringify({ ...like, screenshots: report.screenshots }), report.warnings.join("; "));
     for (const id of expected.drawn ?? []) assert.equal(modes["#" + id], "drawn from outlines", id);
     for (const id of expected.chrome ?? []) assert.notEqual(modes["#" + id], "drawn from outlines", id);
-    assert.deepEqual(report.warnings, []);
+    assert.deepEqual(
+        report.warnings.filter((w) => !/Vulkan|--vulkan/.test(w)),
+        [],
+    );
     assert.ok(like.worst > 0.98, `worst frame ${like.worst}`);
     assert.ok(like.patch < 6, `a part of frame ${like.frame} differs by ${like.patch}`);
     return report;

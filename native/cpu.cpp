@@ -245,6 +245,7 @@ struct Tok {
 
 static void readOutline(Tok& t);
 static std::shared_ptr<vector<Ink>> readInk(Tok& t);
+static void inkPicture(const vector<Ink>& inks, int w, int h, vector<u32>& px);
 
 static vector<Clip> readClips(Tok& t) {
     int n = t.i();
