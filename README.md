@@ -70,7 +70,12 @@ flowchart LR
     A --> G["Mix audio<br/>FFmpeg"] --> F
 ```
 
-When a layer's pixels change, such as a counter or a highlighted word, it is rasterised again. When a frame cannot be built from layers, the engine falls back to a full Chrome screenshot for that frame. This is slower, but nothing goes missing.
+Some layers change their own pixels in every frame, such as a counter, growing text or a line that draws itself:
+
+- **Plain text on one line, and SVG shapes in solid colours,** are drawn by the native program from their outlines. Chrome still lays out the page and says which font it used, so these layers need no screenshots.
+- **Everything else** (shadows on text, gradients, emoji, wrapped text) is captured again whenever it changes. If most of the frame changes, one screenshot of the whole page replaces the separate ones.
+
+Sample frames are always compared with Chrome. A layer that does not match is captured by Chrome instead, and a frame that cannot be built from layers is a full screenshot. This is slower, but nothing goes missing.
 
 ## Speed
 
@@ -85,6 +90,7 @@ Total render time at 1080×1920, 30 fps, on an M1 Mac with 8 GB of RAM:
 | 5 seconds, moving graphics | 25 s | **10 s** | |
 | 5 seconds, heavy blur | **46 s** | 48 s | |
 | 5 seconds, shapes that keep changing | **23 s** | 46 s | |
+| 10 seconds, growing text and a line that draws itself | | **4.5 s** | **4.1 s** |
 
 **Chrome render** means headless Chrome taking a screenshot of every frame, with four workers and no GPU. Empty cells were not measured. Most times are single runs, so expect yours to differ.
 
@@ -386,9 +392,11 @@ src/video.js         createVideo: turns layers into a page
 src/subtitles.js     Reads .srt and .vtt files
 src/options.js       Every option and its checks
 src/page.js          Runs in Chrome: finds the layers and records their animation
+src/outlines.js      Fonts and SVG paths as outlines, for layers that are drawn without Chrome
 src/sound.js         Mixes the audio
 src/features.js      What the engine cannot do, and how it notices
 native/cpu.cpp       The CPU compositor and encoder
+native/draw.hpp      Draws text and SVG shapes from their outlines
 native/gpu.swift     The Mac GPU version (Metal)
 native/vulkan.hpp    Experimental compositing on Linux graphics cards; vulkan.comp is its shader
 test/                Test pages and the comparison with the browser
