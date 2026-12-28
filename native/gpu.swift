@@ -322,7 +322,9 @@ var pics: [Pic] = []
 var vids: [Vid] = []
 var frames: [Frame] = []
 let args = CommandLine.arguments
-if args.count < 3 { die("usage: gpu scene out.mp4 [quality 0-1]") }
+if args.count < 3 {
+    die("usage: gpu scene out.mp4 [--quality 0-1 | --bitrate b] [--max-bitrate b --buffer b] [--keyframes n]")
+}
 guard let text = try? String(contentsOfFile: args[1], encoding: .utf8) else { die("cannot read scene") }
 let lines = text.split(separator: "\n", omittingEmptySubsequences: true)
 struct Tok {
@@ -880,16 +882,28 @@ let tags = [
     AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
     AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2,
 ]
-let q = args.count > 3 ? Double(args[3]) ?? 0.75 : 0.75
+func option(_ name: String) -> Double? {
+    args.firstIndex(of: name).flatMap { $0 + 1 < args.count ? Double(args[$0 + 1]) : nil }
+}
+var compression: [String: Any] = [
+    AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel, AVVideoExpectedSourceFrameRateKey: FPS,
+    AVVideoMaxKeyFrameIntervalKey: Int(option("--keyframes") ?? 250),
+]
+if let b = option("--bitrate") {
+    compression[AVVideoAverageBitRateKey] = Int(b)
+} else {
+    compression[AVVideoQualityKey] = option("--quality") ?? 0.75
+}
+if let most = option("--max-bitrate") {  // as x264's buffer: this many bytes in the time the buffer lasts
+    let buffer = option("--buffer") ?? 2 * most
+    compression[kVTCompressionPropertyKey_DataRateLimits as String] = [buffer / 8, buffer / most]
+}
 let input = AVAssetWriterInput(
     mediaType: .video,
     outputSettings: [
         AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: W, AVVideoHeightKey: H,
         AVVideoColorPropertiesKey: tags,
-        AVVideoCompressionPropertiesKey: [
-            AVVideoQualityKey: q, AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
-            AVVideoExpectedSourceFrameRateKey: FPS, AVVideoMaxKeyFrameIntervalKey: 250,
-        ],
+        AVVideoCompressionPropertiesKey: compression,
     ]
 )
 input.expectsMediaDataInRealTime = false

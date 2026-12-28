@@ -62,7 +62,7 @@ const ENCODERS = {
 };
 
 /** Tries the graphics hardware and returns what works: "metal", the name of an encoder, or null for the CPU alone. */
-async function findGpu(programs, folder) {
+async function findGpu(programs, folder, opt) {
     const problems = [];
     const works = (program, args) =>
         run(program, args, { timeout: 20000 }).then(
@@ -71,7 +71,10 @@ async function findGpu(programs, folder) {
         );
     if (programs.gpu && (await works(programs.gpu, ["--probe"]))) return { gpu: "metal" };
     if (programs.gpuError) problems.push(programs.gpuError);
-    for (const name of ENCODERS[process.platform] ?? [])
+    // Only NVIDIA's encoder can keep a quality and a highest bitrate at once.
+    const capped = opt.maxBitrate && !opt.videoBitrate;
+    if (capped) problems.push("--max-bitrate needs --video-bitrate on most graphics cards");
+    for (const name of (ENCODERS[process.platform] ?? []).filter((n) => !capped || n === "h264_nvenc"))
         if (await works(programs.cpu, ["--probe", name, join(folder, "probe.mp4")])) return { gpu: name };
     return { gpu: null, problem: problems.join("; ") || "none was found" };
 }
@@ -166,7 +169,7 @@ async function work(opt, mark, note, notes, cleanup) {
 
     const tmp = realpathSync(mkdtempSync(join(tmpdir(), "vilo-render-")));
     if (opt.keep) note("kept " + tmp);
-    let { gpu, problem } = opt.gpu === false ? { gpu: null } : await findGpu(programs, tmp);
+    let { gpu, problem } = opt.gpu === false ? { gpu: null } : await findGpu(programs, tmp, opt);
     if (opt.gpu && !gpu) throw new Error("--gpu cannot be used: " + problem);
     else cleanup.push(() => rmSync(tmp, { recursive: true, force: true }));
 
@@ -497,16 +500,17 @@ async function work(opt, mark, note, notes, cleanup) {
     mkdirSync(dirname(output), { recursive: true });
     const picture = join(tmp, "picture.mp4"),
         sound = join(tmp, "sound.m4a");
-    const quality = opt.videoBitrate ? ["--bitrate", opt.videoBitrate] : ["--crf", opt.crf];
-    if (opt.maxBitrate) quality.push("--max-bitrate", opt.maxBitrate, "--buffer", opt.bufferSize);
-    if (opt.keyframeInterval) quality.push("--keyframes", Math.max(1, Math.round(opt.keyframeInterval * fps)));
-    if (opt.workers) quality.push("--workers", opt.workers);
+    const limits = opt.videoBitrate ? ["--bitrate", opt.videoBitrate] : [];
+    if (opt.maxBitrate) limits.push("--max-bitrate", opt.maxBitrate, "--buffer", opt.bufferSize);
+    if (opt.keyframeInterval) limits.push("--keyframes", Math.max(1, Math.round(opt.keyframeInterval * fps)));
+    const software = ["--preset", opt.preset, "--crf", opt.crf];
+    if (opt.workers) software.push("--workers", opt.workers);
     const encoding = (line) => {
         const frame = /^frame (\d+)$/.exec(line)?.[1];
         if (frame) mark("encoding", 0.3 + (0.69 * frame) / N);
     };
     const onCpu = (...encoder) =>
-        run(compositor, [scene, picture, "--preset", opt.preset, ...quality.map(String), ...encoder], {
+        run(compositor, [scene, picture, ...[...software, ...limits].map(String), ...encoder], {
             signal,
             onLine: encoding,
         });
@@ -515,7 +519,10 @@ async function work(opt, mark, note, notes, cleanup) {
         try {
             if (gpu !== "metal") return await onCpu("--encoder", gpu);
             const level = Math.max(0.01, 1 - 0.016 * opt.crf); // Apple's scale from 0 to 1; crf 16 is about 0.75
-            return await run(programs.gpu, [scene, picture, String(level)], { signal, onLine: encoding });
+            return await run(programs.gpu, [scene, picture, ...["--quality", level, ...limits].map(String)], {
+                signal,
+                onLine: encoding,
+            });
         } catch (e) {
             if (opt.gpu || signal?.aborted) throw e;
             note(`the graphics hardware failed, so the CPU made the video: ${e.message}`);

@@ -24,7 +24,7 @@ export interface RenderOptions {
     /** Seconds. */
     keyframeInterval?: number;
     /**
-     * Default: graphics hardware when it works and no x264 option (crf, preset, bitrates, keyframeInterval) is set.
+     * Default: graphics hardware when it works and no x264 option (crf, preset) is set.
      * true requires it, false uses only the CPU.
      */
     gpu?: boolean;

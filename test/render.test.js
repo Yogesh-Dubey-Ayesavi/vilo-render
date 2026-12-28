@@ -5,7 +5,20 @@ import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { fromArguments, needsHyperframes, toArguments } from "../src/options.js";
 import { unsupported } from "../src/features.js";
-import { frames, gpu, hasSound, length, loudness, render, similarity, vulkan, workspace } from "./tools.js";
+import {
+    bitrate,
+    frames,
+    gpu,
+    hasSound,
+    keyframes,
+    length,
+    loudness,
+    render,
+    similarity,
+    tool,
+    vulkan,
+    workspace,
+} from "./tools.js";
 
 let work;
 before(() => {
@@ -183,19 +196,44 @@ test("graphics hardware is used when it works, and asking for it is an error whe
     console.log("automatic:", report.encoder);
 });
 
-test("the default file name, encoder limits and stopping", async () => {
+test("bitrates and keyframes are followed, on the graphics hardware too", async () => {
+    const dir = page("busy", '<video src="two.mp4" data-start="0" data-duration="3" muted></video>', { duration: 3 });
+    const noise = "testsrc2=s=320x240:r=30:d=3,noise=alls=30:allf=t"; // hard enough to need every bit it is given
+    tool("ffmpeg", [
+        "-v",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        noise,
+        "-pix_fmt",
+        "yuv420p",
+        "-crf",
+        "10",
+        join(dir, "two.mp4"),
+    ]);
+    const sizes = [];
+    for (const videoBitrate of ["1000k", "3000k"]) {
+        const output = join(work, `rate-${videoBitrate}.mp4`);
+        const report = await render({ dir, output, videoBitrate, keyframeInterval: 0.5 });
+        assert.equal(report.encoder === "libx264", !gpu);
+        assert.equal(frames(output), 90);
+        sizes.push(bitrate(output));
+        assert.ok(keyframes(output) >= 6, `${keyframes(output)} keyframes`);
+    }
+    console.log("bitrates", sizes);
+    assert.ok(Math.abs(sizes[0] / 1e6 - 1) < 0.25, `1000k became ${sizes[0]}`);
+    assert.ok(Math.abs(sizes[1] / 3e6 - 1) < 0.25, `3000k became ${sizes[1]}`);
+    const output = join(work, "capped.mp4");
+    await render({ dir, output, quality: "high", maxBitrate: "1000k", bufferSize: "1000k" });
+    assert.ok(bitrate(output) < 1.25e6, `1000k at most became ${bitrate(output)}`);
+});
+
+test("the default file name and stopping", async () => {
     const dir = page("small", "<b>hello</b>", { duration: 2 });
-    const report = await render({
-        dir,
-        gpu: undefined,
-        keyframeInterval: 0.5,
-        videoBitrate: "300k",
-        maxBitrate: "400k",
-    });
-    assert.match(report.output, /small\/renders\/small_\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d\.mp4$/);
-    assert.equal(report.encoder, "libx264");
-    assert.equal(frames(report.output), 60);
-    assert.equal(hasSound(report.output), false);
+    const { output } = await render({ dir });
+    assert.match(output, /small\/renders\/small_\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d\.mp4$/);
+    assert.equal(hasSound(output), false);
     const stop = new AbortController();
     await assert.rejects(
         render({ dir, output: join(work, "stopped.mp4"), signal: stop.signal, onProgress: () => stop.abort() }),

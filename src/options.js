@@ -173,9 +173,7 @@ export function settings(o) {
     const quality = QUALITY[o.quality ?? "looks"];
     if (!quality) throw new Error(`--quality must be one of ${Object.keys(QUALITY).join(", ")}, not "${o.quality}"`);
     const maxBitrate = bitrate("max-bitrate", o.maxBitrate);
-    const software = ["crf", "preset", "videoBitrate", "keyframeInterval", "maxBitrate"].filter(
-        (k) => o[k] !== undefined,
-    );
+    const software = ["crf", "preset"].filter((k) => o[k] !== undefined);
     const s = {
         ...(o.fps === undefined ? {} : frameRate(o.fps)),
         start: number("start", o.start) ?? 0,
@@ -194,7 +192,7 @@ export function settings(o) {
         reference: !!o.reference,
         keep: !!o.debug,
         vulkan: !!o.vulkan,
-        gpu: o.gpu ?? (software.length ? false : undefined), // these options are x264's, so they choose the CPU
+        gpu: o.gpu ?? (software.length ? false : undefined), // these are x264's own, so they choose the CPU
         chrome: o.chrome,
         hyperframes: o.hyperframes,
     };
@@ -202,7 +200,9 @@ export function settings(o) {
     if (s.end !== undefined && s.end <= s.start) throw new Error("--end must be after --start");
     if (!/^[a-z]+$/.test(s.preset)) throw new Error(`--preset "${s.preset}" is not an x264 preset`);
     if (s.gpu && software.length)
-        throw new Error("--gpu picks its own bitrate; leave out the encoder options, or leave out --gpu");
+        throw new Error(
+            "--crf and --preset are for the CPU; use --quality or --video-bitrate with --gpu, or leave out --gpu",
+        );
     return s;
 }
 

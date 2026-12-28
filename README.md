@@ -328,7 +328,7 @@ npx vilo-render render my-video -o out.mp4 --vulkan
 
 The self-check then compares the card's own frames with Chrome's. If the card cannot be used, the render stops and says why. `warnings` names the card. Please [report](https://github.com/Yogesh-Dubey-Ayesavi/vilo-render/issues) how it goes, with the name of your card.
 
-`crf`, `preset`, the bitrate options and `keyframeInterval` are x264 settings, so setting one of them uses the CPU. The report's `encoder` says which encoder made the video. For the same picture on every computer, use `gpu: false`.
+`crf` and `preset` are x264 settings, so setting one of them uses the CPU. `quality`, `videoBitrate`, `maxBitrate`, `bufferSize` and `keyframeInterval` work on both. On Intel and AMD cards, `maxBitrate` without `videoBitrate` uses the CPU. The report's `encoder` says which encoder made the video. For the same picture on every computer, use `gpu: false`.
 
 `--help` lists every option, and [`src/index.d.ts`](src/index.d.ts) has their types.
 

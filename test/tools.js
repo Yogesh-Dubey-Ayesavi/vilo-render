@@ -25,6 +25,12 @@ const probe = (file, stream, what) =>
         file,
     ]).stdout.trim();
 export const frames = (file) => Number(probe(file, "v", "nb_read_packets"));
+/** Bits a second of the picture. */
+export const bitrate = (file) => Number(probe(file, "v", "bit_rate"));
+export const keyframes = (file) =>
+    tool("ffprobe", ["-v", "error", "-select_streams", "v", "-show_entries", "packet=flags", "-of", "csv=p=0", file])
+        .stdout.split("\n")
+        .filter((l) => l.startsWith("K")).length;
 /** Seconds the picture lasts. */
 export const length = (file) => Number(probe(file, "v", "duration"));
 export const hasSound = (file) => probe(file, "a", "codec_name") === "aac";

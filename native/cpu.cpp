@@ -2258,7 +2258,7 @@ struct Encoder {
         if (name == "libx264")
             cc->thread_count = threads;
         else
-            hardware(name, atof(crf));
+            hardware(name, atof(crf), limits.bitrate > 0);
         if (oc->oformat->flags & AVFMT_GLOBALHEADER)
             cc->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
         if (name == "libx264")
@@ -2285,27 +2285,28 @@ struct Encoder {
             die("cannot write header");
     }
 
-    // A graphics card's encoder, set as close to x264's crf as its own scale allows.
-    void hardware(const string& name, double crf) {
+    // A graphics card's encoder. It aims at a bitrate, or as close to x264's crf as its own scale allows.
+    void hardware(const string& name, double crf, bool bitrate) {
         void* o = cc->priv_data;
         int q = (int)(crf + .5);
         cc->max_b_frames = 0;  // some of these encoders give reordered frames the wrong times
         if (name == "h264_nvenc") {
             av_opt_set(o, "preset", "p5", 0);
             av_opt_set(o, "rc", "vbr", 0);
-            av_opt_set_double(o, "cq", crf, 0);
+            if (!bitrate)
+                av_opt_set_double(o, "cq", crf, 0);
         } else if (name == "h264_amf") {
-            av_opt_set(o, "rc", "cqp", 0);
+            av_opt_set(o, "rc", bitrate ? "vbr_peak" : "cqp", 0);
             for (const char* k : {"qp_i", "qp_p", "qp_b"})
                 av_opt_set_int(o, k, q, 0);
-        } else
+        } else if (!bitrate)
             cc->global_quality = q;  // Quick Sync and VAAPI
         if (name != "h264_nvenc") {
             cc->pix_fmt = AV_PIX_FMT_NV12;
             nv12 = true;
         }
         if (name == "h264_vaapi") {
-            av_opt_set(o, "rc_mode", "CQP", 0);
+            av_opt_set(o, "rc_mode", bitrate ? "VBR" : "CQP", 0);
             AVBufferRef* device = 0;
             if (av_hwdevice_ctx_create(&device, AV_HWDEVICE_TYPE_VAAPI, 0, 0, 0) < 0)
                 die("no VAAPI device");
