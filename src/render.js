@@ -277,10 +277,9 @@ async function work(opt, mark, note, notes, cleanup) {
         }),
     );
     for (const m of meta) if (!m.file) missing(m.unsupported);
-    const cdp = await page.createCDPSession(),
-        fromOutlines = !opt.reference && gpu !== "metal"; // these programs can draw text and shapes themselves
+    const cdp = await page.createCDPSession();
     const { texts } = await page.evaluate((o) => window.__layers.analyse(o), { fps, start, frames: N, w, h });
-    if (texts && fromOutlines) await listFonts(page, cdp, new URL(server.address).origin).catch(() => {});
+    if (texts && !opt.reference) await listFonts(page, cdp, new URL(server.address).origin).catch(() => {});
     await page.evaluate((m) => window.__layers.record(m), meta);
     mark("page analysed", 0.1);
 
@@ -307,7 +306,7 @@ async function work(opt, mark, note, notes, cleanup) {
     };
     let outlineLines = [],
         drawn = []; // the layers the native programs draw from outlines
-    if (fromOutlines) {
+    if (!opt.reference) {
         const drawings = await page.evaluate(() => window.__layers.drawings());
         if (drawings.pictures.length) {
             const made = await outlines(drawings, page, cdp);
@@ -340,7 +339,9 @@ async function work(opt, mark, note, notes, cleanup) {
         };
         const least = await time(16, 16),
             most = await time(w, h),
-            cost = (b) => least + ((most - least) * (b.box[2] - b.box[0]) * (b.box[3] - b.box[1])) / (w * h);
+            cost = (b) =>
+                least * (b.tiles?.length ?? 1) +
+                ((most - least) * (b.box[2] - b.box[0]) * (b.box[3] - b.box[1])) / (w * h);
         const share = Array(N).fill(0);
         for (const b of batches) for (const f of b.users ?? []) share[f] += cost(b) / b.users.length;
         const footage = sc.lines.map((l) => /^V /m.test(l)); // needs a picture of the footage too, so it is never cheaper
@@ -395,7 +396,8 @@ async function work(opt, mark, note, notes, cleanup) {
         );
         let last = null;
         for (let f = 0; f < N; f++) {
-            const line = full.has(f) ? `F ${full.get(f)}` : "F\n" + sc.lines[f];
+            // during the self-check, a frame that Chrome will draw whole has no picture yet and stays empty
+            const line = full.has(f) ? `F ${full.get(f)}` : reasons[f] ? "F" : "F\n" + sc.lines[f];
             lines.push(line === last ? "=" : line);
             last = line;
         }

@@ -2212,10 +2212,10 @@
         }
         L.B = out;
         const users = (b) => {
-            // the frames that need this screenshot, or null when it is a mask, a background or a tiled picture
+            // the frames that need this screenshot, or null when it is a mask or a background
             const all = new Set();
             for (const id of b.pics) {
-                if (!L.pics[id].frames || b.tiles) return null;
+                if (!L.pics[id].frames) return null;
                 for (const f of L.pics[id].frames) all.add(f);
             }
             return [...all];
