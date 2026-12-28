@@ -338,7 +338,8 @@
               (typeof el.className === "string" && el.className ? "." + el.className.trim().split(/\s+/)[0] : "") +
               (el.closest("[id]") && el.closest("[id]") !== el ? " in #" + el.closest("[id]").id : "");
 
-    L.analyse = (o) => {
+    // The clock and the styles that showing a frame needs. L.analyse builds on it.
+    const prepare = (o) => {
         ({ fps, start: t0, frames: N, w: W, h: H } = o);
         const st = document.createElement("style");
         st.textContent = `*,*::before,*::after{transition:none!important}
@@ -372,7 +373,18 @@
                     break;
                 }
         timed = [...tm.values()];
+        return tm;
+    };
+    // For a second browser that only takes screenshots of whole frames.
+    L.follow = (o) => {
+        L.begin();
+        prepare(o);
+        L.seek(0.001);
+        L.seek(0);
+    };
 
+    L.analyse = (o) => {
+        const tm = prepare(o);
         // pass 1: which elements does the timeline change at all?
         const mo = new MutationObserver(() => {});
         const touch = (el, k) => {
