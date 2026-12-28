@@ -88,8 +88,6 @@ Total render time at 1080×1920, 30 fps, on an M1 Mac with 8 GB of RAM:
 
 **Chrome render** means headless Chrome taking a screenshot of every frame, with four workers and no GPU. Empty cells were not measured. Most times are single runs, so expect yours to differ.
 
-**It is not always faster.** On a 10-core M4 that was busy with other work, Chrome with its GPU on took 398 s for a 62-second story, and an earlier version of `vilo-render` on the CPU took 535 s. It used a third less processor time and 0.9 GB of memory instead of 2.5 GB. That story has not been timed again since.
-
 ## Quick start
 
 **1. Install what it needs.** Node.js 22 or newer, FFmpeg and a C++ compiler.
