@@ -310,7 +310,13 @@ final class Op {
         rgb: [Double] = [], c: [Clip] = [], f: [Filt] = [], blend = "normal", mask = -1, mm: Mat = [], kids: [Op] = []
 }
 struct Frame { var same = false, ops: [Op] = [] }
-struct Pic { var w = 0, h = 0, tiles: [[Int]] = [], last = -1, tex: MTLTexture? }
+// Text and SVG shapes that change in every frame are drawn from their outlines. native/draw.hpp does the same.
+struct Ink {
+    var kind = "f", color: [Double] = [], m: [Double] = [], clip: [Double] = [], pen: [Double] = [],
+        dash: [CGFloat] = [], puts: [(Int, Double, Double)] = []
+}
+struct Pic { var w = 0, h = 0, tiles: [[Int]] = [], last = -1, tex: MTLTexture?, inks: [Ink]? }
+var outlines: [CGPath] = []
 struct Vid { var path = "", w = 0, h = 0, rot = 0, m601 = false, last = -1 }
 var W = 0
 var H = 0
@@ -388,6 +394,44 @@ for l in lines {
         pics[i].w = t.n()
         pics[i].h = t.n()
         pics[i].tiles = (0..<t.n()).map { _ in (0..<7).map { _ in t.n() } }
+    case "path":
+        _ = t.n()
+        let p = CGMutablePath()
+        func pt() -> CGPoint { CGPoint(x: t.d(), y: t.d()) }
+        for c in t.s() {
+            switch c {
+            case "M": p.move(to: pt())
+            case "L": p.addLine(to: pt())
+            case "Q":
+                let a = pt()
+                p.addQuadCurve(to: pt(), control: a)
+            case "C":
+                let a = pt()
+                let b = pt()
+                p.addCurve(to: pt(), control1: a, control2: b)
+            case "Z": p.closeSubpath()
+            default: break
+            }
+        }
+        outlines.append(p)
+    case "drawn":
+        let i = t.n()
+        while pics.count <= i { pics.append(Pic()) }
+        pics[i].w = t.n()
+        pics[i].h = t.n()
+        pics[i].inks = (0..<t.n()).map { _ in
+            var k = Ink()
+            k.kind = t.s()
+            k.color = t.ds(4)
+            k.m = t.ds(4)
+            k.clip = t.ds(4)
+            if k.kind == "s" {
+                k.pen = t.ds(5)
+                k.dash = t.ds(t.n()).map { CGFloat($0) }
+            }
+            k.puts = (0..<t.n()).map { _ in (t.n(), t.d(), t.d()) }
+            return k
+        }
     case "video":
         _ = t.n()
         vids.append(Vid(path: t.s().removingPercentEncoding!, w: t.n(), h: t.n(), rot: t.n(), m601: t.s() == "601"))
@@ -467,9 +511,92 @@ func texture(_ w: Int, _ h: Int, mips: Bool = false, shared: Bool = false) -> MT
     return t
 }
 var sheetC: (Int, [UInt8], Int, Int) = (-1, [], 0, 0)
+let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
+// Drawn into memory that the graphics card reads as it is.
+func drawInk(_ p: Pic) -> MTLTexture {
+    let align = max(64, dev.minimumLinearTextureAlignment(for: .rgba8Unorm))
+    let stride = (p.w * 4 + align - 1) / align * align
+    guard let b = dev.makeBuffer(length: stride * p.h, options: .storageModeShared),
+        let g = CGContext(
+            data: b.contents(),
+            width: p.w,
+            height: p.h,
+            bitsPerComponent: 8,
+            bytesPerRow: stride,
+            space: sRGB,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )
+    else { die("out of memory") }
+    g.translateBy(x: 0, y: CGFloat(p.h))
+    g.scaleBy(x: 1, y: -1)
+    for k in p.inks! {
+        g.saveGState()
+        let c = k.clip.map { max(-1e5, min(1e5, $0.rounded())) }
+        g.clip(to: CGRect(x: c[0], y: c[1], width: max(0, c[2] - c[0]), height: max(0, c[3] - c[1])))
+        let color = CGColor(
+            colorSpace: sRGB,
+            components: [k.color[0] / 255, k.color[1] / 255, k.color[2] / 255, k.color[3]].map { CGFloat($0) }
+        )!
+        g.setFillColor(color)
+        g.setStrokeColor(color)
+        func place(_ x: Double, _ y: Double) -> CGAffineTransform {
+            CGAffineTransform(a: k.m[0], b: k.m[2], c: k.m[1], d: k.m[3], tx: x, ty: y)
+        }
+        if k.kind == "s" {
+            g.concatenate(place(k.puts[0].1, k.puts[0].2))
+            g.addPath(outlines[k.puts[0].0])
+            g.setLineWidth(k.pen[0])
+            g.setLineCap([.butt, .round, .square][Int(k.pen[1])])
+            g.setLineJoin([.miter, .round, .bevel][Int(k.pen[2])])
+            g.setMiterLimit(k.pen[3])
+            if !k.dash.isEmpty { g.setLineDash(phase: k.pen[4], lengths: k.dash) }
+            g.strokePath()
+        } else {
+            let all = CGMutablePath()
+            for (i, x, y) in k.puts { all.addPath(outlines[i], transform: place(x, y)) }
+            g.addPath(all)
+            g.fillPath(using: k.kind == "e" ? .evenOdd : .winding)
+        }
+        g.restoreGState()
+    }
+    let d = MTLTextureDescriptor.texture2DDescriptor(
+        pixelFormat: .rgba8Unorm,
+        width: p.w,
+        height: p.h,
+        mipmapped: false
+    )
+    d.usage = .shaderRead
+    d.storageMode = .shared
+    guard let t = b.makeTexture(descriptor: d, offset: 0, bytesPerRow: stride) else { die("out of GPU memory") }
+    return t
+}
+// Draws what the next frames need, on all cores.
+func drawAhead(_ from: Int, _ to: Int) {
+    var need = Set<Int>()
+    func find(_ ops: [Op]) {
+        for o in ops {
+            if o.k == "P" && pics[o.id].inks != nil && pics[o.id].tex == nil { need.insert(o.id) }
+            find(o.kids)
+        }
+    }
+    for n in from..<min(N, to) { find(frames[n].ops) }
+    let list = Array(need)
+    if list.isEmpty { return }
+    var made = [MTLTexture?](repeating: nil, count: list.count)
+    made.withUnsafeMutableBufferPointer { out in
+        nonisolated(unsafe) let out = out
+        DispatchQueue.concurrentPerform(iterations: list.count) { i in out[i] = drawInk(pics[list[i]]) }
+    }
+    for (i, t) in made.enumerated() { pics[list[i]].tex = t }
+}
 func loadPic(_ i: Int) -> MTLTexture {
     if let t = pics[i].tex { return t }
     let p = pics[i]
+    if p.inks != nil {
+        let t = drawInk(p)
+        pics[i].tex = t
+        return t
+    }
     let t = texture(p.w, p.h, mips: min(p.w, p.h) > 1, shared: true)
     for q in p.tiles {
         if sheetC.0 != q[0] {
@@ -953,8 +1080,10 @@ func retire() {
         fflush(stdout)
     }
 }
+let AHEAD = 6
 for n in 0..<N {
     autoreleasepool {
+        if n % AHEAD == 0 { drawAhead(n, n + AHEAD) }
         if frames[n].same {
             flight.append((n, nil, lastBuf))
         } else {

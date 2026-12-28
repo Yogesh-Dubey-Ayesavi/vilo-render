@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { parsePath } from "../src/outlines.js";
-import { render, similarity, worstPatch } from "./tools.js";
+import { gpu, render, similarity, worstPatch } from "./tools.js";
 
 let work;
 before(() => (work = mkdtempSync(join(tmpdir(), "vilo-render-draw-"))));
@@ -22,7 +22,7 @@ async function compare(name, css, body, expected) {
         #root>*{animation:${DURATION}s linear both}${css}</style></head><body>
         <div id="root" data-composition-id="main" data-start="0" data-duration="${DURATION}" data-width="640" data-height="480">${body.replaceAll("CLIP", clip)}</div></body></html>`,
     );
-    const options = { dir, fps: "30", crf: 6, preset: "faster" },
+    const options = { dir, fps: "30", ...(gpu ? { quality: "high" } : { crf: 6, preset: "faster" }) },
         ours = join(dir, "ours.mp4"),
         chrome = join(dir, "chrome.mp4");
     const report = await render({ ...options, output: ours });
@@ -35,6 +35,7 @@ async function compare(name, css, body, expected) {
     assert.deepEqual(report.warnings, []);
     assert.ok(like.worst > 0.98, `worst frame ${like.worst}`);
     assert.ok(like.patch < 6, `a part of frame ${like.frame} differs by ${like.patch}`);
+    return report;
 }
 
 test("text that changes in every frame", async () => {
@@ -79,6 +80,17 @@ test("what cannot be drawn from outlines is still captured by Chrome", async () 
         <p id="outline" CLIP>Outline</p><p id="under" CLIP>Underline</p><p id="mixed" CLIP>One <b>bold</b> word</p>`,
         { chrome: ["shadow", "wrapped", "emoji", "outline", "under", "mixed"] },
     );
+});
+
+test("one screenshot of the whole page replaces many of its layers when that is cheaper", async () => {
+    const report = await compare(
+        "whole",
+        `#root>*{position:absolute;left:10px;margin:0;font:700 60px Arial,sans-serif;text-shadow:0 0 9px #f60;animation-name:size}@keyframes size{from{font-size:50px}to{font-size:90px}}`,
+        [...Array(9).keys()].map((i) => `<p id="p${i}" CLIP style="top:${i * 45}px">Overlapping ${i}</p>`).join(""),
+        {},
+    );
+    assert.equal(report.fullPageFrames, report.frames);
+    assert.ok(report.screenshots < report.frames + 10, `${report.screenshots} screenshots`);
 });
 
 test("counters written by a script", async () => {
