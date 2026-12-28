@@ -16,11 +16,15 @@ async function compile(program, command, args) {
     renameSync(partial, program);
 }
 
-async function buildCpu() {
-    const source = join(home, "native/cpu.cpp"),
-        program = join(home, "build/cpu-render");
-    if (current(program, source)) return program;
-    const flags = async (kind) => (await run("pkg-config", [kind, ...LIBRARIES])).split(/\s+/).filter(Boolean);
+async function buildCpu(
+    program = join(home, "build/cpu-render"),
+    sources = [join(home, "native/cpu.cpp")],
+    extra = [],
+    more = [],
+) {
+    const source = sources.at(-1);
+    if (sources.every((s) => current(program, s))) return program;
+    const flags = async (kind) => (await run("pkg-config", [kind, ...LIBRARIES, ...more])).split(/\s+/).filter(Boolean);
     let cflags, libs;
     try {
         [cflags, libs] = await Promise.all([flags("--cflags"), flags("--libs")]);
@@ -36,6 +40,7 @@ async function buildCpu() {
         "-O3",
         "-ffast-math",
         ...machine,
+        ...extra,
         "-Wno-deprecated-declarations",
         ...cflags,
         source,
@@ -43,6 +48,26 @@ async function buildCpu() {
         "-lpthread",
     ]);
     return program;
+}
+
+/** The experimental version of the CPU program that combines layers with Vulkan. Only built when it is asked for. */
+export async function buildVulkan() {
+    if (process.platform !== "linux") throw new Error("--vulkan is only for Linux");
+    const program = join(home, "build/vulkan-render"),
+        shader = join(home, "native/vulkan.comp"),
+        header = join(home, "build/vulkan.comp.h"),
+        sources = [shader, join(home, "native/vulkan.hpp"), join(home, "native/cpu.cpp")];
+    if (sources.every((s) => current(program, s))) return program;
+    try {
+        await run("pkg-config", ["--exists", "vulkan"]);
+        await compile(header, "glslangValidator", ["-V", "--vn", "vulkanShader", shader]);
+    } catch (e) {
+        throw new Error(
+            "--vulkan needs more programs. Install them with: sudo apt install libvulkan-dev glslang-tools. " +
+                e.message,
+        );
+    }
+    return buildCpu(program, sources, ["-DVULKAN", "-I", dirname(header)], ["vulkan"]);
 }
 
 async function buildGpu() {

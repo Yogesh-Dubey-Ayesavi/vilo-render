@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { createVideo } from "../src/index.js";
 import { parseSubtitles } from "../src/subtitles.js";
-import { frames, gpu, hasSound, render, similarity, workspace, worstPatch } from "./tools.js";
+import { frames, gpu, hasSound, render, similarity, vulkan, workspace, worstPatch } from "./tools.js";
 
 let work, media;
 before(() => {
@@ -66,7 +66,7 @@ function example() {
 test("a video built in code looks like Chrome's own frames", async () => {
     const ours = join(work, "built.mp4"),
         dir = join(work, "saved");
-    const report = await example().render(ours, { gpu, fallback: false });
+    const report = await example().render(ours, { gpu, vulkan, fallback: false });
     assert.equal(await example().save(dir), dir);
     const chrome = join(work, "built-chrome.mp4");
     await render({ dir, output: chrome, reference: true, fallback: false });
@@ -92,9 +92,9 @@ test("masks, blend modes and tiled pictures are built from layers", async () => 
     video.addGroup({ style: { width: 200, height: 200, background: "gold", maskImage } }).addText("Hi");
     video.addImage(join(work, "dot.svg"), { style: { left: 200, width: 100, height: 100, maskImage } });
     video.addHTML("", { style: { inset: 0, background: `url("${join(work, "dot.svg")}")`, mixBlendMode: "overlay" } });
-    const report = await video.render(join(work, "masks.mp4"), { gpu, fallback: false });
+    const report = await video.render(join(work, "masks.mp4"), { gpu, vulkan, fallback: false });
     assert.equal(report.fullPageFrames, 0, report.warnings.join("; "));
-    assert.deepEqual(report.warnings, []);
+    if (!vulkan) assert.deepEqual(report.warnings, []);
 });
 
 test("footage keeps its colours in frames that Chrome draws whole", async () => {
@@ -167,6 +167,7 @@ test("a looping video repeats, and progress goes from 0 to 1", async () => {
     video.addVideo(media("two.mp4"), { loop: true, ss: 2.5, duration: 0.8, muted: true });
     const report = await video.render(join(work, "loop.mp4"), {
         gpu,
+        vulkan,
         fallback: false,
         onProgress: ({ progress }) => seen.push(progress),
     });

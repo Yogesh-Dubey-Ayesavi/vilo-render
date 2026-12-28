@@ -133,4 +133,6 @@ export function workspace() {
 
 /** TEST_GPU=1 runs the picture tests on the graphics hardware. Otherwise they use the CPU, as a server would. */
 export const gpu = process.env.TEST_GPU === "1";
-export const render = (options) => engine({ gpu, ...options });
+/** TEST_VULKAN=1 combines the layers with Vulkan. Chrome's own frames for the comparison never use it. */
+export const vulkan = process.env.TEST_VULKAN === "1";
+export const render = (options) => engine({ gpu, vulkan: vulkan && !options.reference, ...options });

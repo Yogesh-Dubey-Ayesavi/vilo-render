@@ -1,7 +1,7 @@
 {
   "name": "vilo-render",
-  "version": "0.1.0-alpha.3",
-  "description": "Make videos in code. A fast, CPU-first renderer for Node.js that needs no GPU.",
+  "version": "0.1.0-alpha.4",
+  "description": "Make videos in code. A fast renderer for Node.js that uses your GPU when there is one, and needs none.",
   "keywords": [
     "video",
     "mp4",
@@ -45,8 +45,8 @@
   "scripts": {
     "build": "node bin/vilo-render.js --build",
     "test": "node --test test/render.test.js test/video.test.js test/hyperframes.test.js",
-    "format": "prettier --write . && clang-format -i native/cpu.cpp",
-    "format:check": "prettier --check . && clang-format --dry-run --Werror native/cpu.cpp",
+    "format": "prettier --write . && clang-format -i native/cpu.cpp native/vulkan.hpp",
+    "format:check": "prettier --check . && clang-format --dry-run --Werror native/cpu.cpp native/vulkan.hpp",
     "format:swift": "swift format -i native/gpu.swift",
     "typecheck": "tsc --noEmit --strict --target esnext --module nodenext --types '' test/types.ts"
   },

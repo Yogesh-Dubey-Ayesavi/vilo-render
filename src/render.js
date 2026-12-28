@@ -25,7 +25,7 @@ import { unsupported } from "./features.js";
 import { withFonts } from "./fonts.js";
 import * as footage from "./footage.js";
 import { findPackage, handOver } from "./hyperframes.js";
-import { build } from "./native.js";
+import { build, buildVulkan } from "./native.js";
 import { frameRate, needsHyperframes, settings } from "./options.js";
 import { run } from "./run.js";
 import { serve } from "./server.js";
@@ -156,6 +156,13 @@ async function work(opt, mark, note, notes, cleanup) {
         note(text);
     };
     const programs = await build();
+    const compositor = opt.vulkan ? await buildVulkan() : programs.cpu;
+    if (opt.vulkan) {
+        const [kind, card] = (await run(compositor, ["--card"], { timeout: 20000 })).trim().split("\n");
+        note(`--vulkan is experimental. It uses ${card}`);
+        if (kind === "software")
+            note("this is Vulkan in software, not a graphics card, so it is slower than the CPU alone");
+    }
 
     const tmp = realpathSync(mkdtempSync(join(tmpdir(), "vilo-render-")));
     if (opt.keep) note("kept " + tmp);
@@ -382,7 +389,7 @@ async function work(opt, mark, note, notes, cleanup) {
                 writeFileSync(png, await shot(frame));
                 frameArgs.push("--frame", String(f), png);
             }
-            const out = await run(programs.cpu, [
+            const out = await run(compositor, [
                 writeScene(),
                 "--check",
                 ...stillArgs,
@@ -499,7 +506,7 @@ async function work(opt, mark, note, notes, cleanup) {
         if (frame) mark("encoding", 0.3 + (0.69 * frame) / N);
     };
     const onCpu = (...encoder) =>
-        run(programs.cpu, [scene, picture, "--preset", opt.preset, ...quality.map(String), ...encoder], {
+        run(compositor, [scene, picture, "--preset", opt.preset, ...quality.map(String), ...encoder], {
             signal,
             onLine: encoding,
         });
@@ -556,7 +563,7 @@ async function work(opt, mark, note, notes, cleanup) {
         prepareTime: seconds(prepared - began),
         encodeTime: seconds(done - prepared),
         totalTime: seconds(done - began),
-        backend: gpu === "metal" ? "gpu" : "cpu",
+        backend: gpu === "metal" ? "gpu" : opt.vulkan ? "vulkan" : "cpu",
         encoder: !gpu ? "libx264" : gpu === "metal" ? "h264_videotoolbox" : gpu,
         layers,
         screenshots: captures,

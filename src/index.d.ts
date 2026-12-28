@@ -79,6 +79,8 @@ export interface RenderOptions {
     skill?: string;
 
     // Only in this engine.
+    /** Experimental, Linux only: combine layers on the graphics card through Vulkan. */
+    vulkan?: boolean;
     /** x264 speed, instead of the one `quality` picks. */
     preset?: string;
     /** false throws instead of passing the render to HyperFrames. Default true. */
@@ -113,7 +115,7 @@ export interface EngineReport {
     encodeTime: number;
     totalTime: number;
     /** What combined the layers. */
-    backend: "cpu" | "gpu";
+    backend: "cpu" | "gpu" | "vulkan";
     /** FFmpeg's name of the encoder, such as "libx264" or "h264_nvenc". */
     encoder: string;
     layers: { id: string; mode: string; screenshots: number }[];

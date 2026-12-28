@@ -305,6 +305,7 @@ Add `--json` to print the report as JSON, so other programs can read it.
 | `videoBitrate` | A target bitrate such as `10M`, instead of `crf` | |
 | `workers` | Number of CPU threads for compositing | Automatic |
 | `gpu` | `true` requires [graphics hardware](#graphics-hardware), `false` uses only the CPU (`--no-gpu`) | Used when it works |
+| `vulkan` | [Experimental](#graphics-hardware): composite on the graphics card (Linux only) | Off |
 | `onProgress` | A function that gets `{ progress }`, from 0 to 1 (API only) | |
 | `signal` | An `AbortSignal` that stops the render (API only) | |
 
@@ -315,8 +316,17 @@ Before each render, the engine test-runs the graphics hardware. If it works, it 
 | Computer | What the graphics hardware does |
 | --- | --- |
 | Mac | Composites and encodes, through Metal |
-| Linux with NVIDIA, Intel or AMD graphics | Encodes only, through FFmpeg's `h264_nvenc`, `h264_qsv`, `h264_vaapi` or `h264_amf`. **New, and not yet tested on real cards** |
+| Linux with NVIDIA, Intel or AMD graphics | Encodes, through FFmpeg's `h264_nvenc`, `h264_qsv`, `h264_vaapi` or `h264_amf`. **New, and not yet tested on real cards** |
 | No graphics hardware | Nothing. The CPU does everything |
+
+**Experimental: `vulkan: true`** (`--vulkan`, Linux only) also composites on the graphics card. It is off by default, because it has not been tested on real NVIDIA, Intel or AMD cards. It may be faster or slower than the CPU, so time both. It needs two more packages:
+
+```bash
+sudo apt install libvulkan-dev glslang-tools
+npx vilo-render render my-video -o out.mp4 --vulkan
+```
+
+The self-check then compares the card's own frames with Chrome's. If the card cannot be used, the render stops and says why. `warnings` names the card. Please [report](https://github.com/Yogesh-Dubey-Ayesavi/vilo-render/issues) how it goes, with the name of your card.
 
 `crf`, `preset`, the bitrate options and `keyframeInterval` are x264 settings, so setting one of them uses the CPU. The report's `encoder` says which encoder made the video. For the same picture on every computer, use `gpu: false`.
 
@@ -381,6 +391,7 @@ src/sound.js         Mixes the audio
 src/features.js      What the engine cannot do, and how it notices
 native/cpu.cpp       The CPU compositor and encoder
 native/gpu.swift     The Mac GPU version (Metal)
+native/vulkan.hpp    Experimental compositing on Linux graphics cards; vulkan.comp is its shader
 test/                Test pages and the comparison with the browser
 ```
 

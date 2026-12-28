@@ -1,0 +1,269 @@
+#version 450
+// Every step of the Vulkan compositor. A pixel is Y'CbCr in video range with alpha, premultiplied, as in cpu.cpp.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0, rgba8) uniform image2D target;
+layout(binding = 1) uniform sampler2D source;
+layout(binding = 2) uniform sampler2D other;  // a mask, or the blurred copy for a shadow
+layout(binding = 3) readonly buffer Numbers {
+    float U[];
+};
+layout(binding = 4) readonly buffer Footage {
+    uint bytes[];
+};
+layout(binding = 5) writeonly buffer Result {
+    uint words[];
+};
+// at: where this step's numbers start. box: the pixels to change.
+layout(push_constant) uniform Step {
+    int mode, at;
+    ivec2 corner, size;
+};
+
+const int LAYER = 0, BOX = 1, FOOTAGE = 2, MATRIX = 3, SHADOW = 4, SCALE = 5, MIRROR = 6, BLUR = 7, RESIZE = 8,
+          RESULT = 9;
+
+vec3 rgb(vec3 c) {
+    float y = (c.x * 255 - 16) / 219, u = (c.y * 255 - 128) / 224, v = (c.z * 255 - 128) / 224;
+    return clamp(vec3(y + 1.5748 * v, y - .18732 * u - .46812 * v, y + 1.8556 * u), 0, 1);
+}
+
+vec3 yuv(vec3 c) {
+    float l = dot(c, vec3(.2126, .7152, .0722));
+    return vec3(16 + 219 * l, 128 + 224 * (c.b - l) / 1.8556, 128 + 224 * (c.r - l) / 1.5748) / 255;
+}
+
+vec3 transform(int m, vec2 p) {
+    return vec3(U[m] * p.x + U[m + 1] * p.y + U[m + 2], U[m + 3] * p.x + U[m + 4] * p.y + U[m + 5],
+                U[m + 6] * p.x + U[m + 7] * p.y + U[m + 8]);
+}
+
+// Distance to the edge of a rounded rectangle that is turned or in perspective, in its own units.
+float edge(int c, vec2 p) {
+    vec3 w = transform(c + 16, p);
+    vec2 v = w.xy / w.z, lo = vec2(U[c + 4], U[c + 5]), hi = vec2(U[c + 6], U[c + 7]), m = (lo + hi) / 2,
+         d = abs(v - m) - (hi - lo) / 2;
+    int i = v.x < m.x ? (v.y < m.y ? 0 : 3) : (v.y < m.y ? 1 : 2);
+    vec2 q = vec2(U[c + 8 + 2 * i], U[c + 9 + 2 * i]);
+    float r = min(q.x, q.y);
+    vec2 e = d + r;
+    float s = min(max(e.x, e.y), 0) + length(max(e, vec2(0))) - r;
+    if (q.x != q.y && q.x > 0 && q.y > 0) {
+        vec2 z = (d + q) / q;
+        if (z.x > 0 && z.y > 0) {
+            float h = length(z);
+            s = (h - 1) * h / max(length(z / q), 1e-9);
+        }
+    }
+    return s;
+}
+
+// How much of the pixel around p one clip leaves visible.
+float cover(int c, vec2 p) {
+    if (U[c] == 0) {
+        float L = U[c + 4], T = U[c + 5], R = U[c + 6], B = U[c + 7];
+        vec2 a = p - .5, b = p + .5;
+        float k = clamp(min(b.x, R) - max(a.x, L), 0, 1) * clamp(min(b.y, B) - max(a.y, T), 0, 1);
+        for (int i = 0; i < 4; i++) {
+            vec2 q = vec2(U[c + 8 + 2 * i], U[c + 9 + 2 * i]);
+            if (q.x <= 0 || q.y <= 0)
+                continue;
+            bool l = i == 0 || i == 3, t = i < 2;
+            vec2 o = vec2(l ? L + q.x : R - q.x, t ? T + q.y : B - q.y),
+                 d = vec2(l ? o.x - p.x : p.x - o.x, t ? o.y - p.y : p.y - o.y);
+            if (d.x <= 0 || d.y <= 0)
+                continue;
+            vec2 u = d / q;
+            float h = length(u), g = length(u / q) / max(h, 1e-9);
+            k = min(k, clamp(.5 - (h - 1) / g, 0, 1));
+        }
+        return k;
+    }
+    if (U[c] == 1) {
+        float s = edge(c, p);
+        vec2 slope = vec2(edge(c, p + vec2(1, 0)) - s, edge(c, p + vec2(0, 1)) - s);
+        return clamp(.5 - s / max(1e-6, length(slope)), 0, 1);
+    }
+    int o = int(U[c + 1]), n = int(U[c + 2]), winding = 0;
+    float d = 1e9;
+    for (int i = 0; i < n; i++) {
+        int j = (i + 1) % n;
+        vec2 a = vec2(U[o + 2 * i], U[o + 2 * i + 1]), b = vec2(U[o + 2 * j], U[o + 2 * j + 1]), e = b - a, w = p - a;
+        d = min(d, length(w - e * clamp(dot(w, e) / max(dot(e, e), 1e-9), 0, 1)));
+        if ((a.y <= p.y) != (b.y <= p.y) && a.x + (p.y - a.y) / (b.y - a.y) * e.x > p.x)
+            winding += a.y < b.y ? 1 : -1;
+    }
+    return clamp(.5 + (winding != 0 ? d : -d), 0, 1);
+}
+
+// CSS blend modes for one channel, numbered as in cpu.cpp plus one; 0 is normal.
+float mixed(int m, float b, float s) {
+    switch (m) {
+        case 1:
+            return b * s;
+        case 2:
+            return b + s - b * s;
+        case 3:
+            return b <= .5 ? 2 * b * s : 1 - 2 * (1 - b) * (1 - s);
+        case 4:
+            return min(b, s);
+        case 5:
+            return max(b, s);
+        case 6:
+            return b <= 0 ? 0 : s >= 1 ? 1 : min(1, b / (1 - s));
+        case 7:
+            return b >= 1 ? 1 : s <= 0 ? 0 : 1 - min(1, (1 - b) / s);
+        case 8:
+            return s <= .5 ? 2 * b * s : 1 - 2 * (1 - b) * (1 - s);
+        case 9: {
+            if (s <= .5)
+                return b - (1 - 2 * s) * b * (1 - b);
+            float d = b <= .25 ? ((16 * b - 12) * b + 4) * b : sqrt(b);
+            return b + (2 * s - 1) * (d - b);
+        }
+        case 10:
+            return abs(b - s);
+        case 11:
+            return b + s - 2 * b * s;
+    }
+    return s;
+}
+
+// Numbers: 0 opacity, 1 blend mode, 2 how many clips, 3-4 the target's corner on the page, 5-13 page to source,
+// 14 mip level, 15-17 colour, 18 has a mask, 19-27 page to mask, 32 and on: 28 for each clip.
+vec4 layer(ivec2 g, bool box) {
+    vec4 below = imageLoad(target, g);
+    vec2 p = vec2(g) + .5 + vec2(U[at + 3], U[at + 4]);
+    vec4 s;
+    if (box)
+        s = vec4(U[at + 15], U[at + 16], U[at + 17], 1);
+    else {
+        vec3 w = transform(at + 5, p);
+        if (w.z <= 0)
+            return below;
+        s = textureLod(source, w.xy / w.z, U[at + 14]);
+    }
+    float a = U[at];
+    int n = int(U[at + 2]), m = int(U[at + 1]);
+    for (int i = 0; i < n && a > 0; i++)
+        a *= cover(at + 32 + 28 * i, p);
+    if (U[at + 18] > 0) {
+        vec3 z = transform(at + 19, p);
+        a *= textureLod(other, z.xy / z.z, 0).a;
+    }
+    s *= a;
+    if (m == 0 || s.a <= 0)
+        return s + below * (1 - s.a);
+    vec3 over = rgb(s.xyz / s.a), under = below.a > 0 ? rgb(below.xyz / below.a) : vec3(0);
+    if (m == 12) {  // plus-lighter
+        float alpha = min(1, s.a + below.a);
+        return vec4(yuv(min(over * s.a + under * below.a, vec3(alpha)) / alpha) * alpha, alpha);
+    }
+    vec3 both = vec3(mixed(m, under.r, over.r), mixed(m, under.g, over.g), mixed(m, under.b, over.b));
+    return vec4(yuv(mix(over, both, below.a)) * s.a, s.a) + below * (1 - s.a);
+}
+
+float byteAt(int i) {
+    return float(bytes[i >> 2] >> ((i & 3) * 8) & 255u) / 255;
+}
+
+// Numbers: where Y, U and V start (in words), the strides of Y and of the others, the size of the
+// footage, and whether it is BT.601 and full range. The result is plain BT.709, as Decoder::fix makes it.
+vec4 footage(ivec2 g) {
+    int w = (int(U[at + 5]) + 1) / 2, h = (int(U[at + 6]) + 1) / 2, stride = int(U[at + 4]);
+    vec2 q = clamp((vec2(g) + .5) / 2 - .5, vec2(0), vec2(w - 1, h - 1)), f = fract(q);
+    ivec2 a = ivec2(q), b = min(a + 1, ivec2(w - 1, h - 1));
+    float c[2];
+    for (int i = 0; i < 2; i++) {
+        int o = 4 * int(U[at + 1 + i]);
+        c[i] = mix(mix(byteAt(o + a.y * stride + a.x), byteAt(o + a.y * stride + b.x), f.x),
+                   mix(byteAt(o + b.y * stride + a.x), byteAt(o + b.y * stride + b.x), f.x), f.y);
+    }
+    float l = byteAt(4 * int(U[at]) + g.y * int(U[at + 3]) + g.x);
+    if (U[at + 7] == 0 && U[at + 8] == 0)
+        return vec4(clamp(l, 16. / 255, 235. / 255), c[0], c[1], 1);
+    float y = U[at + 8] > 0 ? l : (l * 255 - 16) / 219, scale = U[at + 8] > 0 ? 1 : 255. / 224,
+          u = (c[0] - 128. / 255) * scale, v = (c[1] - 128. / 255) * scale;
+    vec3 k = U[at + 7] > 0 ? vec3(y + 1.402 * v, y - .344136 * u - .714136 * v, y + 1.772 * u)
+                           : vec3(y + 1.5748 * v, y - .18732 * u - .46812 * v, y + 1.8556 * u);
+    return vec4(yuv(clamp(k, 0, 1)), 1);
+}
+
+vec4 recoloured(vec4 s) {
+    if (s.a <= 0)
+        return s;
+    vec4 q = vec4(rgb(s.xyz / s.a), 1);
+    vec3 c;
+    for (int i = 0; i < 3; i++)
+        c[i] = dot(vec4(U[at + 4 * i], U[at + 4 * i + 1], U[at + 4 * i + 2], U[at + 4 * i + 3]), q);
+    return vec4(yuv(clamp(c, 0, 1)) * s.a, s.a);
+}
+
+vec4 blur(ivec2 g) {
+    float sigma = U[at];
+    vec2 way = vec2(U[at + 1], U[at + 2]), size = vec2(textureSize(source, 0));
+    int reach = int(ceil(3 * sigma));
+    vec4 sum = vec4(0);
+    float weight = 0;
+    for (int i = -reach; i <= reach; i++) {
+        float k = exp(-.5 * i * i / (sigma * sigma));
+        sum += k * textureLod(source, (vec2(g) + .5 + way * i) / size, 0);
+        weight += k;
+    }
+    return sum / weight;
+}
+
+// Writes eight pixels of two rows, and the four chroma samples they share.
+void result(ivec2 g) {
+    ivec2 last = textureSize(source, 0) - 1;
+    int stride = int(U[at]), rows = int(U[at + 1]);
+    uint y[4] = uint[4](0, 0, 0, 0), u = 0, v = 0;
+    for (int x = 0; x < 4; x++) {
+        vec3 sum = vec3(0);
+        for (int i = 0; i < 4; i++) {
+            int px = 2 * x + (i & 1), py = i >> 1;
+            vec3 c = texelFetch(source, min(ivec2(8 * g.x + px, 2 * g.y + py), last), 0).xyz;
+            sum += c;
+            y[2 * py + px / 4] |= uint(c.x * 255 + .5) << (px % 4 * 8);
+        }
+        u |= uint(sum.y * 255 / 4 + .5) << (x * 8);
+        v |= uint(sum.z * 255 / 4 + .5) << (x * 8);
+    }
+    for (int i = 0; i < 4; i++)
+        words[((2 * g.y + i / 2) * stride) / 4 + 2 * g.x + i % 2] = y[i];
+    int chroma = stride * rows / 4, line = g.y * stride / 8 + g.x;
+    words[chroma + line] = u;
+    words[chroma + stride * rows / 16 + line] = v;
+}
+
+void main() {
+    ivec2 g = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(g, size)))
+        return;
+    if (mode == RESULT) {
+        result(g);
+        return;
+    }
+    g += corner;
+    vec4 c = vec4(0);
+    if (mode == LAYER || mode == BOX)
+        c = layer(g, mode == BOX);
+    else if (mode == FOOTAGE)
+        c = footage(g);
+    else if (mode == MATRIX)
+        c = recoloured(texelFetch(source, g, 0));
+    else if (mode == SHADOW) {  // numbers: offset, colour, opacity
+        vec4 s = texelFetch(source, g, 0);
+        float a = textureLod(other, (vec2(g) + .5 - vec2(U[at], U[at + 1])) / vec2(textureSize(other, 0)), 0).a;
+        c = s + vec4(U[at + 2], U[at + 3], U[at + 4], 1) * a * U[at + 5] * (1 - s.a);
+    } else if (mode == SCALE)
+        c = texelFetch(source, g, 0) * U[at];
+    else if (mode == MIRROR) {  // numbers: margin, corner in the source, size of the part that is mirrored
+        vec2 z = vec2(U[at + 3], U[at + 4]), p = vec2(g) + .5 - U[at];
+        p = clamp(z - abs(z - mod(p, 2 * z)), vec2(.5), z - .5);
+        c = texelFetch(source, ivec2(p + vec2(U[at + 1], U[at + 2])), 0);
+    } else if (mode == BLUR)
+        c = blur(g);
+    else if (mode == RESIZE)  // numbers: source pixels for each target pixel
+        c = textureLod(source, (vec2(g) + .5) * U[at] / vec2(textureSize(source, 0)), 0);
+    imageStore(target, g, c);
+}

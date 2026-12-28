@@ -1963,6 +1963,12 @@ static bool covers(const Op& o, const Job& j) {
     return a < .01 && b < .01 && c > S.w - .01 && d > S.h - .01 && Cov(o.c, 0, 0, S.w, S.h).full();
 }
 
+static bool fullRange(const AVFrame* f) {
+    return f->format == AV_PIX_FMT_YUVJ420P || f->color_range == AVCOL_RANGE_JPEG;
+}
+
+static AVFrame* plain(const AVFrame* f, const Video& v);
+
 static AVFrame* newFrame() {
     AVFrame* f = av_frame_alloc();
     f->format = AV_PIX_FMT_YUV420P;
@@ -1972,6 +1978,10 @@ static AVFrame* newFrame() {
         die("out of memory");
     return f;
 }
+
+#ifdef VULKAN
+#include "vulkan.hpp"
+#endif
 
 static void compose(Job& j) {
     const Frame& f = *j.f;
@@ -1988,10 +1998,18 @@ static void compose(Job& j) {
         const AVFrame* v = foot(j, f.ops[from]);
         if (videoDirect(f.ops[from], S.vids[f.ops[from].id], v, tx, ty) && !tx && !ty && v->width == S.w &&
             v->height == S.h) {
+#ifdef VULKAN
+            j.out = plain(v, S.vids[f.ops[from].id]);
+#else
             j.out = av_frame_clone(v);
+#endif
             return;
         }
     }  // untouched footage
+#ifdef VULKAN
+    j.out = card->compose(j, from);
+    return;
+#endif
     j.out = newFrame();
     Lay D;
     D.w = (S.w + 1) & ~1;
@@ -2131,7 +2149,7 @@ struct Decoder {
     }
 
     // cameras record luma beyond 16..235; a browser clips it when it converts to RGB, so it is clipped here too
-    static AVFrame* legal(AVFrame* f) {
+    static AVFrame* legal(const AVFrame* f) {
         int w = f->width, h = f->height;
         u8 lo = 255, hi = 0;
         for (int y = 0; y < h; y++) {
@@ -2164,8 +2182,8 @@ struct Decoder {
     }
 
     // Brings a frame to plain BT.709. The compositing threads call this, because it is slow.
-    static AVFrame* fix(AVFrame* f, const Video& v) {
-        bool j = f->format == AV_PIX_FMT_YUVJ420P || f->color_range == AVCOL_RANGE_JPEG;
+    static AVFrame* fix(const AVFrame* f, const Video& v) {
+        bool j = fullRange(f);
         bool m601 = v.matrix == "601";
         if (f->format == AV_PIX_FMT_YUV420P && !j && !m601)
             return legal(f);  // anything unusual is brought to plain BT.709 first
@@ -2196,10 +2214,15 @@ struct Decoder {
         o->width = f->width;
         o->height = f->height;
         av_frame_get_buffer(o, 32);
+        o->opaque = o;  // marks it as plain BT.709, whatever the footage was
         sws_scale(c.sw, f->data, f->linesize, 0, f->height, o->data, o->linesize);
         return o;
     }
 };
+
+static AVFrame* plain(const AVFrame* f, const Video& v) {
+    return Decoder::fix(f, v);
+}
 
 struct Encoder {
     AVFormatContext* oc = 0;
@@ -2442,7 +2465,7 @@ static int check(int argc, char** argv) {
             dump = argv[++i];
     }
     for (Video& v : S.vids)
-        v.rot = 0;
+        v.rot = 0, v.matrix = "709";
     for (auto& t : todo) {
         int k = t.first;
         while (S.frames[k].same)
@@ -2525,10 +2548,20 @@ int main(int argc, char** argv) {
     av_log_set_level(AV_LOG_ERROR);
     if (argc == 4 && string(argv[1]) == "--probe")
         return probe(argv[2], argv[3]);
+#ifdef VULKAN
+    if (argc == 2 && string(argv[1]) == "--card") {  // which card would be used, and whether it is only software
+        Vulkan v;
+        printf("%s\n%s\n", v.software() ? "software" : "card", v.name());
+        return 0;
+    }
+#endif
     if (argc < 3)
         die("usage: cpu scene out.mp4 [--workers n] [--preset p] [--crf q | --bitrate b] [--max-bitrate b --buffer b] "
             "[--keyframes n] [--encoder name] | cpu --probe encoder out.mp4 | cpu scene --check ...");
     readScene(argv[1]);
+#ifdef VULKAN
+    card = new Vulkan;
+#endif
     if (string(argv[2]) == "--check")
         return check(argc, argv);
     int hw = max(1u, std::thread::hardware_concurrency()), workers = 0;
@@ -2556,6 +2589,10 @@ int main(int argc, char** argv) {
         else if (a == "--no-encode")
             noenc = true;
     }
+#ifdef VULKAN
+    if (workers < 1)
+        workers = 2;  // they mostly wait for the card
+#endif
     if (workers < 1)  // x264 needs most of the cores; a graphics card's encoder leaves them free
         workers = encoder == "libx264" ? max(min(3, hw - 1), hw / 3) : min(8, hw - 1);
     workers = max(1, workers);
@@ -2579,6 +2616,10 @@ int main(int argc, char** argv) {
                 }
                 if (!j->f->same) {
                     for (auto& v : j->v) {
+#ifdef VULKAN  // the card does this itself for ordinary footage
+                        if (v.second->format == AV_PIX_FMT_YUV420P || v.second->format == AV_PIX_FMT_YUVJ420P)
+                            continue;
+#endif
                         AVFrame* f = Decoder::fix(v.second, S.vids[v.first.first]);
                         av_frame_free(&v.second);
                         v.second = f;
@@ -2631,8 +2672,12 @@ int main(int argc, char** argv) {
     std::map<int, std::unique_ptr<Decoder>> dec;
     auto drop = [&](int before) {
         for (auto& p : S.pics)
-            if (p && p->loaded && p->last < before)
+            if (p && p->loaded && p->last < before) {
+#ifdef VULKAN
+                card->forget(*p);
+#endif
                 freePic(*p);
+            }
     };
     for (int n = 0; n < S.n; n++) {
         auto j = std::make_shared<Job>();

@@ -37,3 +37,21 @@ jobs:
           cp -r "$GITHUB_WORKSPACE/test" node_modules/vilo-render/test
           node node_modules/vilo-render/test/render.test.js # node --test skips files in node_modules
           node node_modules/vilo-render/test/video.test.js
+
+  # The experimental Vulkan compositor, on Mesa's software driver. This checks the picture, not the speed or real cards.
+  linux-vulkan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg g++ pkg-config libavcodec-dev libavformat-dev libswscale-dev libvulkan-dev glslang-tools mesa-vulkan-drivers libnss3 libgbm1 libasound2t64 libatk-bridge2.0-0t64 libxkbcommon0 libxcomposite1 libxdamage1 libxrandr2 libcups2t64
+      - run: npm ci --no-audit --no-fund
+      - run: npx --yes @puppeteer/browsers@2 install chrome-headless-shell@stable --path ~/.cache/puppeteer
+      - run: node --test --test-name-pattern="looks like|masks|colours|looping" test/render.test.js test/video.test.js
+        env:
+          TEST_VULKAN: 1

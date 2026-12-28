@@ -76,6 +76,7 @@ export const OPTIONS = {
 
 /** Options HyperFrames does not have. */
 export const OWN = {
+    vulkan: ["boolean", "Experimental, Linux only: combine layers on the graphics card through Vulkan"],
     preset: ["string", "x264 speed, instead of the one --quality picks"],
     fallback: ["boolean", "Pass what this engine cannot do to HyperFrames (default); --no-fallback stops instead"],
     hyperframes: [
@@ -192,6 +193,7 @@ export function settings(o) {
         check: o.check ?? true,
         reference: !!o.reference,
         keep: !!o.debug,
+        vulkan: !!o.vulkan,
         gpu: o.gpu ?? (software.length ? false : undefined), // these options are x264's, so they choose the CPU
         chrome: o.chrome,
         hyperframes: o.hyperframes,

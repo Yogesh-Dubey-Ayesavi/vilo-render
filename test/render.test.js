@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { fromArguments, needsHyperframes, toArguments } from "../src/options.js";
 import { unsupported } from "../src/features.js";
-import { frames, gpu, hasSound, length, loudness, render, similarity, workspace } from "./tools.js";
+import { frames, gpu, hasSound, length, loudness, render, similarity, vulkan, workspace } from "./tools.js";
 
 let work;
 before(() => {
@@ -45,6 +45,7 @@ for (const [name, start, end, fps, count] of [
         assert.equal(frames(ours), count);
         assert.ok(Math.abs(length(ours) - (end - start)) < 0.05, `the video lasts ${length(ours)} s`);
         assert.equal(report.encoder === "libx264", !gpu);
+        assert.equal(report.backend === "vulkan", vulkan);
         assert.equal(reference.fullPageFrames, count);
         const like = similarity(ours, chrome);
         console.log(tag, JSON.stringify({ ...like, captures: report.screenshots, whole: report.fullPageFrames }));
@@ -164,6 +165,7 @@ test("wrong values are refused before anything starts", async () => {
         [{ quality: "best" }, /--quality/],
         [{ crf: 18, videoBitrate: "8M" }, /together/],
         [{ workers: 0 }, /--workers/],
+        ...(process.platform === "linux" ? [] : [[{ vulkan: true }, /only for Linux/]]),
     ])
         await assert.rejects(render({ ...good, ...bad }), message);
     assert.ok(!existsSync(good.output));
@@ -173,7 +175,7 @@ test("graphics hardware is used when it works, and asking for it is an error whe
     const dir = page("auto", "<b>hello</b>");
     const report = await render({ dir, output: join(work, "auto.mp4"), gpu: undefined });
     assert.equal(frames(report.output), 6);
-    assert.deepEqual(report.warnings, []);
+    if (!vulkan) assert.deepEqual(report.warnings, []);
     const required = render({ dir, output: join(work, "required.mp4"), gpu: true });
     if (report.encoder === "libx264") await assert.rejects(required, /--gpu cannot be used/);
     else assert.equal((await required).encoder, report.encoder);
