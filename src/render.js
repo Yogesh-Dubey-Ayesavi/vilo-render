@@ -93,6 +93,8 @@ const launch = (executablePath, viewport) =>
             "--use-angle=swiftshader",
             "--enable-unsafe-swiftshader",
             "--disable-gpu-compositing",
+            "--disable-frame-rate-limit", // a screenshot does not wait for the next tick of a 60 fps clock
+            "--disable-gpu-vsync",
             "--font-render-hinting=none",
             "--disable-lcd-text",
             "--force-color-profile=srgb",
