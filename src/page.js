@@ -445,6 +445,13 @@
         };
         const inner = new Map(); // atom -> touched things inside it
         const cand = new Set();
+        // a CSS animation on something inside an svg changes the svg's picture
+        for (const [el, list] of [...animOf]) {
+            const o = owner(el);
+            if (!o || o === el) continue;
+            cand.add(o);
+            animOf.set(o, [...(animOf.get(o) || []), ...list.map((a) => ({ ...a, content: true }))]);
+        }
         const htmlTouched = touched.has(document.documentElement);
         for (const [el, k] of touched) {
             if (el === document.documentElement) {

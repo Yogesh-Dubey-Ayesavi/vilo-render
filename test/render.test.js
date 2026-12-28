@@ -18,6 +18,7 @@ import {
     tool,
     vulkan,
     workspace,
+    worstPatch,
 } from "./tools.js";
 
 let work;
@@ -70,6 +71,23 @@ for (const [name, start, end, fps, count] of [
         }
     });
 }
+
+// Nothing else moves here, so every frame would be the first one if the animation were missed.
+test("a CSS animation inside an SVG is drawn in every frame", async () => {
+    const dir = page(
+        "svg",
+        `<style>@keyframes line { from { stroke-dashoffset: 260 } to { stroke-dashoffset: 0 } }
+        path { fill: none; stroke: gold; stroke-width: 24; stroke-dasharray: 260; animation: line 1s linear both }</style>
+        <svg width="320" height="240"><path d="M30 120H290"/></svg>`,
+        { duration: 1 },
+    );
+    const [ours, chrome] = ["svg.mp4", "svg-chrome.mp4"].map((f) => join(work, f));
+    const report = await render({ dir, output: ours });
+    await render({ dir, output: chrome, reference: true });
+    assert.equal(report.fullPageFrames, 0, report.warnings.join("; "));
+    const { patch, frame } = worstPatch(ours, chrome);
+    assert.ok(patch < 12, `a part of frame ${frame} differs by ${patch}`);
+});
 
 test("missing footage and sound are named, or stop the render when asked", async () => {
     const dir = page(
