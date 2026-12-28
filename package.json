@@ -44,13 +44,14 @@
   ],
   "scripts": {
     "build": "node bin/vilo-render.js --build",
-    "test": "node --test test/render.test.js test/video.test.js test/hyperframes.test.js",
-    "format": "prettier --write . && clang-format -i native/cpu.cpp native/vulkan.hpp",
-    "format:check": "prettier --check . && clang-format --dry-run --Werror native/cpu.cpp native/vulkan.hpp",
+    "test": "node --test test/render.test.js test/video.test.js test/draw.test.js test/hyperframes.test.js",
+    "format": "prettier --write . && clang-format -i native/cpu.cpp native/draw.hpp native/vulkan.hpp",
+    "format:check": "prettier --check . && clang-format --dry-run --Werror native/cpu.cpp native/draw.hpp native/vulkan.hpp",
     "format:swift": "swift format -i native/gpu.swift",
     "typecheck": "tsc --noEmit --strict --target esnext --module nodenext --types '' test/types.ts"
   },
   "dependencies": {
+    "fontkit": "3.1.1",
     "puppeteer-core": "25.19.0"
   },
   "peerDependencies": {

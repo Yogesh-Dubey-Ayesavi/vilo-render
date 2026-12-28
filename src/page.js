@@ -1159,6 +1159,247 @@
     };
     let val0;
 
+    /* ---------- text and SVG shapes the native programs can draw themselves ---------- */
+    // Returns what is needed to draw the members without Chrome, or null when something about them is not covered.
+    // Runs in neutral space, at the frame whose state is wanted.
+    const CHARS =
+        /^[ -~\u00a1-\u00ac\u00ae-\u024f\u0370-\u0373\u0386-\u052f\u2010-\u2015\u2018-\u201e\u2020-\u2022\u2026\u2030\u2032\u2033\u2039\u203a\u20a0-\u20bf\u2122\u2190-\u2193\u2212]+$/;
+    const rgba = (c) => {
+        const m = /^rgba?\(([\d.]+), ([\d.]+), ([\d.]+)(?:, ([\d.]+))?\)$/.exec(c);
+        return m && [+m[1], +m[2], +m[3], +(m[4] ?? 1)];
+    };
+    const px = (v) => (/^-?[\d.e-]+px$/.test(v) ? parseFloat(v) : NaN);
+    const plainEffects = (c) =>
+        c.filter === "none" && c.clipPath === "none" && c.maskImage === "none" && c.mixBlendMode === "normal";
+    const baselines = new Map(); // font and size -> from the top of the text to its baseline
+    let ruler;
+    const baseline = (c, font) => {
+        const key = font + c.fontSize;
+        if (!baselines.has(key)) {
+            if (!ruler) {
+                ruler = document.createElement("div");
+                ruler.append("x", document.createElement("i"));
+                ruler.style.cssText = "all:initial;position:absolute;left:0;top:0;white-space:nowrap";
+                ruler.lastChild.style.cssText = "all:initial;display:inline-block;width:0;height:0";
+                document.body.append(ruler);
+            }
+            for (const k of ["fontFamily", "fontWeight", "fontStyle", "fontStretch", "fontSize"]) ruler.style[k] = c[k];
+            const range = document.createRange();
+            range.selectNodeContents(ruler.firstChild);
+            baselines.set(key, ruler.lastChild.getBoundingClientRect().bottom - range.getBoundingClientRect().top);
+        }
+        return baselines.get(key);
+    };
+    const NORMAL = [
+        "fontVariationSettings",
+        "fontFeatureSettings",
+        "fontVariantLigatures",
+        "fontVariantCaps",
+        "fontVariantNumeric",
+        "fontVariantEastAsian",
+        "fontVariantAlternates",
+        "fontVariantPosition",
+    ];
+    const describeText = (el) => {
+        const c = css(el),
+            texts = [...el.childNodes].filter((n) => n.nodeType === 3 && n.data.trim());
+        if (el.children.length || texts.length !== 1) return null;
+        for (const s of ["Top", "Right", "Bottom", "Left"])
+            if (c[`border${s}Style`] !== "none" && parseFloat(c[`border${s}Width`])) return null;
+        if (
+            !clear(c.backgroundColor) ||
+            c.backgroundImage !== "none" ||
+            c.boxShadow !== "none" ||
+            c.textShadow !== "none" ||
+            (c.outlineStyle !== "none" && parseFloat(c.outlineWidth)) ||
+            parseFloat(c.webkitTextStrokeWidth) ||
+            c.display === "list-item" ||
+            c.direction !== "ltr" ||
+            c.writingMode !== "horizontal-tb" ||
+            c.webkitTextSecurity !== "none" ||
+            (c.textEmphasisStyle || "none") !== "none" ||
+            (c.fontSizeAdjust || "none") !== "none" ||
+            parseFloat(c.wordSpacing) ||
+            NORMAL.some((k) => c[k] && c[k] !== "normal")
+        )
+            return null;
+        for (let p = el; p; p = p.parentElement) if (css(p).textDecorationLine !== "none") return null;
+        for (const ps of ["::before", "::after"]) {
+            const q = css(el, ps).content;
+            if (q !== "none" && q !== "normal") return null;
+        }
+        for (const ps of ["::first-letter", "::first-line"]) {
+            const q = css(el, ps);
+            if (["fontSize", "color", "fontWeight", "fontFamily"].some((k) => q[k] !== c[k])) return null;
+        }
+        const color = rgba(c.webkitTextFillColor),
+            spacing = c.letterSpacing === "normal" ? 0 : px(c.letterSpacing),
+            range = document.createRange();
+        let text = texts[0].data;
+        if (/^(normal|nowrap)$/.test(c.whiteSpace)) text = text.replace(/[ \t\r\n]+/g, " ").trim();
+        if (c.textTransform === "uppercase") text = text.toUpperCase();
+        else if (c.textTransform === "lowercase") text = text.toLowerCase();
+        else if (c.textTransform !== "none") return null;
+        range.selectNodeContents(texts[0]);
+        const rects = range.getClientRects();
+        if (!color || isNaN(spacing) || rects.length !== 1 || !CHARS.test(text)) return null;
+        const font = [c.fontFamily, c.fontWeight, c.fontStyle, c.fontStretch].join("|");
+        return {
+            text,
+            color,
+            font,
+            weight: +c.fontWeight,
+            italic: c.fontStyle !== "normal",
+            size: parseFloat(c.fontSize),
+            spacing,
+            x: rects[0].left,
+            y: rects[0].top + baseline(c, font),
+            width: rects[0].width,
+        };
+    };
+    const n4 = (x) => +x.toFixed(4);
+    const ellipse = (x, y, a, b) =>
+        `M${x + a} ${y}A${a} ${b} 0 0 1 ${x} ${y + b}A${a} ${b} 0 0 1 ${x - a} ${y}A${a} ${b} 0 0 1 ${x} ${y - b}A${a} ${b} 0 0 1 ${x + a} ${y}Z`;
+    const pathOf = (k, c) => {
+        const v = (name) => k[name].baseVal.value;
+        switch (k.tagName) {
+            case "path":
+                return /^path\("([^"]*)"\)$/.exec(c.d)?.[1] ?? null;
+            case "line":
+                return `M${v("x1")} ${v("y1")}L${v("x2")} ${v("y2")}`;
+            case "polyline":
+            case "polygon": {
+                const p = [...k.points].map((q) => `${q.x} ${q.y}`);
+                return p.length > 1 ? `M${p.join("L")}${k.tagName === "polygon" ? "Z" : ""}` : "";
+            }
+            case "circle":
+                return ellipse(px(c.cx), px(c.cy), px(c.r), px(c.r));
+            case "ellipse":
+                return ellipse(px(c.cx), px(c.cy), px(c.rx), px(c.ry));
+            case "rect": {
+                const [x, y, w, h] = [c.x, c.y, c.width, c.height].map(px);
+                let a = px(c.rx),
+                    b = px(c.ry);
+                if (isNaN(a) && isNaN(b)) a = b = 0;
+                a = Math.min(isNaN(a) ? b : a, w / 2);
+                b = Math.min(isNaN(b) ? a : b, h / 2);
+                if (!(w > 0 && h > 0)) return "";
+                if (!a || !b) return `M${x} ${y}H${x + w}V${y + h}H${x}Z`;
+                const q = (X, Y) => `A${a} ${b} 0 0 1 ${X} ${Y}`;
+                return `M${x + a} ${y}H${x + w - a}${q(x + w, y + b)}V${y + h - b}${q(x + w - a, y + h)}H${x + a}${q(x, y + h - b)}V${y + b}${q(x + a, y)}Z`;
+            }
+        }
+        return null;
+    };
+    const describeSvg = (svg) => {
+        const c = css(svg),
+            r = svg.getBoundingClientRect(),
+            out = [];
+        if (!clear(c.backgroundColor) || c.backgroundImage !== "none" || c.boxShadow !== "none") return null;
+        if (c.outlineStyle !== "none" && parseFloat(c.outlineWidth)) return null;
+        for (const s of ["Top", "Right", "Bottom", "Left"])
+            if (parseFloat(c[`border${s}Width`]) || parseFloat(c[`padding${s}`])) return null;
+        if (["TopLeft", "TopRight", "BottomRight", "BottomLeft"].some((k) => parseFloat(c[`border${k}Radius`])))
+            return null;
+        const clip = c.overflowX === "visible" ? [-1e5, -1e5, 1e5, 1e5] : [r.left, r.top, r.right, r.bottom];
+        const go = (parent) => {
+            for (const k of parent.children) {
+                if (/^(title|desc|metadata|style|defs|script)$/.test(k.tagName)) continue;
+                const s = css(k),
+                    o = +s.opacity;
+                if (s.display === "none" || o === 0) continue;
+                if (!plainEffects(s)) return false;
+                if (k.tagName === "g") {
+                    if (o !== 1 || !go(k)) return false;
+                    continue;
+                }
+                if (s.visibility !== "visible") continue;
+                const d = k instanceof SVGGeometryElement ? pathOf(k, s) : null,
+                    m = k.getScreenCTM();
+                if (
+                    d === null ||
+                    /NaN/.test(d) ||
+                    !m ||
+                    (s.paintOrder || "normal") !== "normal" ||
+                    s.vectorEffect !== "none" ||
+                    s.markerStart !== "none" ||
+                    s.markerMid !== "none" ||
+                    s.markerEnd !== "none"
+                )
+                    return false;
+                const fill = s.fill === "none" ? null : rgba(s.fill),
+                    stroke = s.stroke === "none" ? null : rgba(s.stroke),
+                    width = px(s.strokeWidth);
+                if ((s.fill !== "none" && !fill) || (s.stroke !== "none" && (!stroke || isNaN(width)))) return false;
+                const filled = fill && fill[3] * +s.fillOpacity > 0 && k.tagName !== "line",
+                    stroked = stroke && width > 0 && stroke[3] * +s.strokeOpacity > 0;
+                if (o < 1 && filled && stroked) return false;
+                if (!d) continue;
+                const base = { d, m: [m.a, m.c, m.b, m.d, m.e, m.f], clip };
+                if (filled)
+                    out.push({
+                        ...base,
+                        color: [...fill.slice(0, 3), fill[3] * s.fillOpacity * o],
+                        evenOdd: s.fillRule === "evenodd",
+                    });
+                if (stroked) {
+                    let dash = [];
+                    if (s.strokeDasharray !== "none") {
+                        dash = s.strokeDasharray.split(/[, ]+/).map(px);
+                        if (dash.some((x) => !(x > 0))) return false;
+                    }
+                    const given = k.pathLength.baseVal,
+                        unit = k.hasAttribute("pathLength") && given > 0 ? k.getTotalLength() / given : 1,
+                        offset = px(s.strokeDashoffset);
+                    if (isNaN(offset) || !/^(butt|round|square)$/.test(s.strokeLinecap)) return false;
+                    if (!/^(miter|round|bevel)$/.test(s.strokeLinejoin)) return false;
+                    out.push({
+                        ...base,
+                        color: [...stroke.slice(0, 3), stroke[3] * s.strokeOpacity * o],
+                        width,
+                        cap: ["butt", "round", "square"].indexOf(s.strokeLinecap),
+                        join: ["miter", "round", "bevel"].indexOf(s.strokeLinejoin),
+                        miter: +s.strokeMiterlimit,
+                        dash: dash.map((x) => x * unit),
+                        offset: offset * unit,
+                    });
+                }
+            }
+            return true;
+        };
+        return go(svg) ? out : null;
+    };
+    const describe = (s) => {
+        const out = [];
+        for (const e of s.members) {
+            const c = css(e.el);
+            if (c.visibility !== "visible") return null;
+            for (let p = e; p && p !== s.owner; p = p.parent) {
+                const q = css(p.el);
+                if (!plainEffects(q) || +q.opacity !== 1) return null;
+                if (["transform", "translate", "rotate", "scale"].some((k) => q[k] !== "none")) return null;
+            }
+            for (let p = e; p; p = p.parent) {
+                const q = css(p.el);
+                if (!(e.atom && p === e && e.el instanceof SVGSVGElement))
+                    if ((q.overflowX !== "visible" || q.overflowY !== "visible") && !p.el.hasAttribute("lyr-c"))
+                        return null;
+                if (p === s.owner) break;
+            }
+            if (e.el instanceof SVGSVGElement) {
+                const shapes = describeSvg(e.el);
+                if (!shapes) return null;
+                out.push(...shapes);
+            } else {
+                const text = e.el instanceof HTMLElement && e.el.tagName !== "CANVAS" ? describeText(e.el) : null;
+                if (!text) return null;
+                text.member = e.idx;
+                out.push(text);
+            }
+        }
+        return out;
+    };
+
     L.record = (videoMeta) => {
         L.meta = videoMeta;
         const S = L.S,
@@ -1398,6 +1639,10 @@
                         go();
                         de.classList.add("lyr--neu");
                         c.b = measure(s.members);
+                        if (s.infl.length && s.drawable !== false) {
+                            c.drawing = describe(s);
+                            s.drawable = !!c.drawing;
+                        }
                         de.classList.remove("lyr--neu");
                         c.f = f;
                         c.at = [a[0], a[1]];
@@ -1412,6 +1657,7 @@
             }
             frames.push({ recs, Hm, g });
         }
+        ruler?.remove();
         L.R = { frames, bad, flag, geoms };
         return build(videoMeta);
     };
@@ -1842,12 +2088,50 @@
         (L.vidUse ||= new Set()).add(k.video);
     }
 
+    /* ---------- drawing without Chrome ---------- */
+    const FEW = 3; // a layer with no more pictures than this is captured: Chrome's own picture is the safest one
+    // The layers that change often enough, and what each of their pictures shows.
+    L.drawings = () => {
+        const bySlice = new Map();
+        for (const p of L.pics)
+            if (p.s?.drawable && p.s.used?.has(p.id)) {
+                if (!bySlice.has(p.s)) bySlice.set(p.s, []);
+                bySlice.get(p.s).push(p);
+            }
+        const fonts = new Map(), // font -> an element that uses it
+            out = [];
+        for (const [s, pics] of bySlice) {
+            if (pics.length <= FEW || pics.some((p) => !p.c.drawing || !affine(p.R))) continue;
+            for (const p of pics) {
+                for (const t of p.c.drawing) if (t.font && !fonts.has(t.font)) fonts.set(t.font, els[t.member].el);
+                out.push({
+                    id: p.id,
+                    slice: s.id,
+                    R: p.R,
+                    at: [p.B[0], p.B[1]],
+                    w: p.B[2] - p.B[0],
+                    h: p.B[3] - p.B[1],
+                    items: p.c.drawing,
+                });
+            }
+        }
+        L.fontUsers = [...fonts.values()];
+        return { fonts: [...fonts.keys()], pictures: out };
+    };
+    // slices: the ones drawn natively. Their pictures are not captured.
+    L.draw = (slices) => {
+        const set = new Set(slices);
+        for (const p of L.pics) p.drawn = !!p.s && set.has(p.s.id);
+        for (const s of L.S.slices) s.drawn = set.has(s.id);
+    };
+
     /* ---------- capture ---------- */
     L.batches = () => {
         // pictures that do not overlap and share a state are taken in one screenshot
         const { frames, geoms } = L.R,
             out = [],
-            left = new Set(L.pics);
+            left = new Set(L.pics.filter((p) => !p.drawn && !p.taken));
+        for (const p of left) p.taken = true;
         const okAt = (p, f) => {
             if (p.bg) return false;
             if (p.matte)
@@ -2079,7 +2363,8 @@
         layers: L.S.slices.map((s) => ({
             id: s.name,
             kind: s.kind,
-            captures: s.used ? s.used.size : 0,
+            drawn: !!s.drawn,
+            captures: s.used && !s.drawn ? s.used.size : 0,
             keys: s.kind === "picture" ? new Set([...(s.used || [])].map((i) => L.pics[i].c)).size : 0,
         })),
         mattes: L.pics.filter((p) => p.matte).map((p) => nameOf(p.matte.el)),
