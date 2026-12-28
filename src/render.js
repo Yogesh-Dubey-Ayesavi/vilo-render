@@ -33,6 +33,8 @@ import { serve } from "./server.js";
 import { join as joinFiles, mix } from "./sound.js";
 
 const PAGE_SCRIPT = join(dirname(fileURLToPath(import.meta.url)), "page.js");
+const MANY = 30; // from this many screenshots it is worth asking whether whole frames are cheaper
+const WHOLE = "one screenshot of the whole page is cheaper";
 const CHECKS = 24; // most arrangements compared with Chrome in one pass
 const encode = (s) => s.replace(/[%\s]/g, (c) => "%" + c.charCodeAt(0).toString(16).padStart(2, "0"));
 const seconds = (ms) => +(ms / 1000).toFixed(2);
@@ -306,11 +308,44 @@ async function work(opt, mark, note, notes, cleanup) {
             mark(`${made.pics.size} pictures as outlines`);
         }
     }
+    const sc = await page.evaluate(() => window.__layers.scene());
+    sc.notes.forEach(note);
+    const reasons = opt.reference ? Array(N).fill("reference render") : sc.bad.slice(); // frame -> why Chrome must draw it whole
     if (!opt.reference) await capture();
+
+    /**
+     * When most of a frame changes, one screenshot of the whole page is cheaper than one of each layer. A screenshot
+     * takes a fixed time and a time for each pixel; both are measured, because computers differ. A layer's picture
+     * costs each frame that uses it an equal share.
+     */
+    async function preferWholeFrames(batches) {
+        const time = async (width, height) => {
+            const all = [];
+            for (let i = 0; i < 3; i++) {
+                const from = performance.now();
+                await shot({ x: 0, y: 0, width, height });
+                all.push(performance.now() - from);
+            }
+            return Math.min(...all);
+        };
+        const least = await time(16, 16),
+            most = await time(w, h),
+            cost = (b) => least + ((most - least) * (b.box[2] - b.box[0]) * (b.box[3] - b.box[1])) / (w * h);
+        const share = Array(N).fill(0);
+        for (const b of batches) for (const f of b.users ?? []) share[f] += cost(b) / b.users.length;
+        const footage = sc.lines.map((l) => /^V /m.test(l)); // needs a picture of the footage too, so it is never cheaper
+        const chosen = new Set(share.flatMap((s, f) => (s > most * 1.1 && !footage[f] && !reasons[f] ? [f] : [])));
+        const saved = batches
+            .filter((b) => b.users?.length && b.users.every((f) => chosen.has(f) || reasons[f]))
+            .reduce((sum, b) => sum + cost(b), 0);
+        if (saved > chosen.size * most) for (const f of chosen) reasons[f] = WHOLE;
+    }
 
     /** Takes the pictures that nobody has taken or drawn yet. */
     async function capture() {
-        const batches = await page.evaluate(() => window.__layers.batches());
+        let batches = await page.evaluate(() => window.__layers.batches());
+        if (batches.length >= MANY) await preferWholeFrames(batches);
+        batches = batches.filter((b) => !b.users?.length || b.users.some((f) => !reasons[f]));
         await cdp.send("Emulation.setDefaultBackgroundColorOverride", { color: { r: 0, g: 0, b: 0, a: 0 } });
         for (const b of batches.sort((p, q) => p.f - q.f)) {
             if (b.tiles) {
@@ -337,8 +372,6 @@ async function work(opt, mark, note, notes, cleanup) {
     }
 
     /* ---------- the scene file, which the native programs read ---------- */
-    const sc = await page.evaluate(() => window.__layers.scene());
-    sc.notes.forEach(note);
     const full = new Map(); // frame -> picture of the whole page
     const writeScene = () => {
         const lines = [`scene1 ${w} ${h} ${fps} ${N} ${sc.bg}`];
@@ -362,7 +395,6 @@ async function work(opt, mark, note, notes, cleanup) {
     };
 
     /* ---------- self-check: compare arrangements of layers with real screenshots ---------- */
-    const reasons = opt.reference ? Array(N).fill("reference render") : sc.bad.slice(); // frame -> why Chrome must draw it whole
     if (opt.check && !opt.reference && !(await selfCheck())) await selfCheck();
 
     /** Returns false when drawn layers looked wrong. Chrome has taken their pictures then, and the check must run again. */
@@ -469,7 +501,7 @@ async function work(opt, mark, note, notes, cleanup) {
         const why = {};
         for (const f of fullFrames) (why[reasons[f]] ||= []).push(f);
         for (const [r, l] of Object.entries(why))
-            note(`full-page Chrome frames ${l[0]}-${l[l.length - 1]} (${l.length} frames): ${r}`);
+            if (r !== WHOLE) note(`full-page Chrome frames ${l[0]}-${l[l.length - 1]} (${l.length} frames): ${r}`);
         let last = Buffer.alloc(0);
         for (let c = 0; c < fullFrames.length; c += 60) {
             // in groups, so few footage pictures exist at a time

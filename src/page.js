@@ -1980,6 +1980,7 @@
                                 if (pt(r.m, x, y)[2] < 0.05) flag(f, "layer passes the camera");
                         out.push(`P ${p.id} ${r6(alpha)} ${M(mul(r.m, p.inv))} ${tail}`);
                         (k.used ||= new Set()).add(p.id);
+                        (p.frames ||= new Set()).add(f);
                     } else if (k.kind === "box") {
                         const e = k.owner,
                             v = val(e, f),
@@ -2198,9 +2199,19 @@
             });
         }
         L.B = out;
+        const users = (b) => {
+            // the frames that need this screenshot, or null when it is a mask, a background or a tiled picture
+            const all = new Set();
+            for (const id of b.pics) {
+                if (!L.pics[id].frames || b.tiles) return null;
+                for (const f of L.pics[id].frames) all.add(f);
+            }
+            return [...all];
+        };
         return out.map((b, i) => ({
             i,
             f: b.f,
+            users: users(b),
             tiles: b.tiles,
             box: b.box,
             pics: b.pics.map((id) => {
