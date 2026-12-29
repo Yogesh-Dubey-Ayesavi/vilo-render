@@ -2585,8 +2585,42 @@
             }
             return [...all];
         };
+        // A canvas that scripts painted, alone in its layer and shown at its own size, is taken from what the script
+        // painted instead of from a screenshot: its picture is already kept as a PNG.
+        const plainCanvas = (b) => {
+            if (!L.canvasPng || b.tiles || b.pics.length !== 1) return null;
+            const p = L.pics[b.pics[0]];
+            if (p.bg || p.matte || !p.s || p.s.members.length !== 1) return null;
+            const el = p.s.members[0].el;
+            if (!(el instanceof HTMLCanvasElement) || !el.width || !el.height) return null;
+            const c = css(el);
+            if (c.filter !== "none" || c.mixBlendMode !== "normal" || c.clipPath !== "none" || c.maskImage !== "none")
+                return null;
+            if (
+                ["Top", "Right", "Bottom", "Left"].some(
+                    (k) => parseFloat(c[`border${k}Width`]) || parseFloat(c[`padding${k}`]),
+                )
+            )
+                return null;
+            if (!clear(c.backgroundColor) || c.backgroundImage !== "none" || c.boxShadow !== "none") return null;
+            if (["TopLeft", "TopRight", "BottomRight", "BottomLeft"].some((k) => parseFloat(c[`border${k}Radius`])))
+                return null;
+            const [a, x, , y, d] = [p.R[0], p.R[1], p.R[2], p.R[3], p.R[4]];
+            if (Math.abs(a - 1) > 1e-6 || Math.abs(d - 1) > 1e-6 || Math.abs(x) > 1e-6 || Math.abs(y) > 1e-6)
+                return null;
+            const w = p.B[2] - p.B[0],
+                h = p.B[3] - p.B[1];
+            if (Math.abs(w - el.width) > 1e-3 || Math.abs(h - el.height) > 1e-3) return null;
+            return { member: el, f: b.f };
+        };
+        L.directCanvas = new Map();
         return out.map((b, i) => ({
             i,
+            canvas: (() => {
+                const d = plainCanvas(b);
+                if (d) L.directCanvas.set(i, d);
+                return !!d;
+            })(),
             f: b.f,
             users: users(b),
             tiles: b.tiles,
@@ -2602,6 +2636,11 @@
                 };
             }),
         }));
+    };
+    /** The picture of a batch that plainCanvas found, as base64 PNG, or null. */
+    L.canvasBatch = (i) => {
+        const d = L.directCanvas?.get(i);
+        return d ? L.canvasPng(d.member, d.f) : null;
     };
     let lastSeek = -1;
     L.clear = () => {

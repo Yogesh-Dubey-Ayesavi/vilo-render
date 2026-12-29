@@ -375,24 +375,20 @@ async function work(opt, mark, note, notes, cleanup) {
 
     /**
      * When most of a frame changes, one screenshot of the whole page is cheaper than one of each layer. A screenshot
-     * takes a fixed time and a time for each pixel; both are measured, because computers differ. A layer's picture
-     * costs each frame that uses it an equal share.
+     * takes a fixed time and a time for each pixel. Both are fixed numbers, measured with chrome-headless-shell on
+     * Linux (about 1.7 ms, and 30 ms for 1080x1920), and not measured again here: timings change with what else the
+     * computer is doing, and the choice changes the picture slightly, so two renders of a page would differ. A layer's
+     * picture costs each frame that uses it an equal share; a canvas whose PNG the page already made costs the fixed
+     * time only.
      */
     async function preferWholeFrames(batches) {
-        const time = async (width, height) => {
-            const all = [];
-            for (let i = 0; i < 3; i++) {
-                const from = performance.now();
-                await shot({ x: 0, y: 0, width, height });
-                all.push(performance.now() - from);
-            }
-            return Math.min(...all);
-        };
-        const least = await time(16, 16),
-            most = await time(w, h),
+        const least = 1.7,
+            most = least + 1.36e-5 * w * h,
             cost = (b) =>
-                least * (b.tiles?.length ?? 1) +
-                ((most - least) * (b.box[2] - b.box[0]) * (b.box[3] - b.box[1])) / (w * h);
+                b.canvas
+                    ? least
+                    : least * (b.tiles?.length ?? 1) +
+                      ((most - least) * (b.box[2] - b.box[0]) * (b.box[3] - b.box[1])) / (w * h);
         const share = Array(N).fill(0);
         for (const b of batches) for (const f of b.users ?? []) share[f] += cost(b) / b.users.length;
         const footage = sc.lines.map((l) => /^V /m.test(l)); // needs a picture of the footage too, so it is never cheaper
@@ -423,9 +419,12 @@ async function work(opt, mark, note, notes, cleanup) {
                 picLines[p.id] = `pic ${p.id} ${p.w} ${p.h} ${parts.length} ${parts.join(" ")}`;
                 continue;
             }
-            await page.evaluate((i) => window.__layers.show(i), b.i);
+            const painted = b.canvas && (await page.evaluate((i) => window.__layers.canvasBatch(i), b.i));
+            if (!painted) await page.evaluate((i) => window.__layers.show(i), b.i);
             const id = save(
-                await shot({ x: b.box[0], y: b.box[1], width: b.box[2] - b.box[0], height: b.box[3] - b.box[1] }),
+                painted
+                    ? Buffer.from(painted, "base64")
+                    : await shot({ x: b.box[0], y: b.box[1], width: b.box[2] - b.box[0], height: b.box[3] - b.box[1] }),
             );
             for (const p of b.pics)
                 picLines[p.id] = `pic ${p.id} ${p.w} ${p.h} 1 ${id} ${p.x} ${p.y} 0 0 ${p.w} ${p.h}`;
