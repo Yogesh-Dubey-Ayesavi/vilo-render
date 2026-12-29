@@ -5,7 +5,10 @@ import { dirname, resolve, sep } from "node:path";
 const attribute = (names) => new RegExp(`<[a-z][^<>]*\\sdata-(?:${names})(?=[\\s=>/])`, "i");
 const IN_PAGE = [
     [attribute("hidden"), "hidden elements (data-hidden)"],
-    [attribute("color-grading|color-group|vfx-[a-z-]+"), "colour grading or visual effects"],
+    // grading of images and footage that stays the same is done in grading.js
+    [attribute("color-group|vfx-[a-z-]+"), "colour grading of groups, or visual effects"],
+    [/<canvas\b[^<>]*\sdata-color-grading/i, "colour grading of a canvas"],
+    [/--hf-color-grading/, "colour grading set in CSS variables"],
     [attribute("hf-studio-[a-z-]+|hf-auto-start"), "edits made in HyperFrames Studio"],
     [
         /<[a-z][^<>]*\sdata-(?:start|end|duration|media-start|playback-start|playback-rate)=(?:"(?!\s*-?[\d.]+(?:e-?\d+)?\s*")[^"]+"|'(?!\s*-?[\d.]+(?:e-?\d+)?\s*')[^']+')/i,
@@ -21,9 +24,11 @@ const CLOCK =
 // What a script on the clock can do that tape.js does not see.
 const UNSEEN = [[/\bnew\s+SharedWorker\s*\(/, "scripts that animate in a shared worker"]];
 const IN_SCRIPTS = [
+    [/--hf-color-grading|data-color-grading|colorGrading/, "colour grading that scripts change"],
     [
-        // getVariables, window.__hf.buildReady and the 3D clocks are done here; anything else of HyperFrames' is not
-        /\b__hyperframes\b(?!\s*\.\s*getVariables\b)|\b__hf(?:(?!Lottie\b|ThreeTime\b|TypegpuTime\b)\w+|\s*\.\s*(?!buildReady\b)\w+)/,
+        // getVariables, window.__hf.buildReady, the 3D clocks and HyperShader's side of the seek are done here;
+        // anything else of HyperFrames' is not
+        /\b__hyperframes\b(?!\s*\.\s*getVariables\b)|\b__hf(?:(?!Lottie\b|ThreeTime\b|TypegpuTime\b|_page_composite_\w+\b)\w+|\s*\.\s*(?!buildReady\b|seek\b|shaderTransitions(?:Ready)?\b)\w+)/,
         "HyperFrames' own page functions",
     ],
     [/\bDotLottieWorker\b/, "Lottie animations that play in a web worker"],
