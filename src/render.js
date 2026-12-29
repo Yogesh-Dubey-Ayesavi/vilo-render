@@ -22,7 +22,9 @@ import { fileURLToPath } from "node:url";
 import puppeteer from "puppeteer-core";
 import { assemble } from "./assemble.js";
 import { findChrome } from "./chrome.js";
-import { unsupported } from "./features.js";
+import { clock } from "./clock.js";
+import { effects } from "./effects.js";
+import { unsupported, usesClock } from "./features.js";
 import { withFonts } from "./fonts.js";
 import * as footage from "./footage.js";
 import { findPackage, handOver } from "./hyperframes.js";
@@ -33,7 +35,8 @@ import { run } from "./run.js";
 import { serve } from "./server.js";
 import { join as joinFiles, mix } from "./sound.js";
 
-const PAGE_SCRIPT = join(dirname(fileURLToPath(import.meta.url)), "page.js");
+const PAGE_SCRIPT = fileURLToPath(new URL("./page.js", import.meta.url)),
+    TAPE_SCRIPT = fileURLToPath(new URL("./tape.js", import.meta.url));
 const MANY = 30; // from this many screenshots it is worth asking whether whole frames are cheaper
 const WHOLE = "one screenshot of the whole page is cheaper";
 const CHECKS = 24; // most arrangements compared with Chrome in one pass
@@ -216,10 +219,23 @@ async function work(opt, mark, note, notes, cleanup) {
     const top = /<head[^>]*>/i.test(html) ? /<head[^>]*>/i : /^\s*(<!doctype[^>]*>)?\s*(<html[^>]*>)?/i;
     html = html.replace(top, (tag) => tag + "<style>html,body,*{text-rendering:geometricPrecision}</style>");
     server.show(html);
+    let clocked = usesClock(whole.sources, project);
     const openPage = async (browser) => {
         const page = await browser.newPage();
+        await page.evaluateOnNewDocument(clock, { run: clocked, now: began });
         page.on("pageerror", (e) => note("page error: " + String(e.message || e).slice(0, 200)));
         await page.goto(server.address, { waitUntil: "load", timeout: opt.pageTimeout });
+        if (clocked || /lottie/i.test(html))
+            await page.waitForNetworkIdle({ idleTime: 100, timeout: 10000 }).catch(() => {});
+        if (clocked && html.includes("__timelines"))
+            // the page may build its timeline in a timer, and only we move those
+            await page.evaluate(async (limit) => {
+                const empty = () => !Object.keys(window.__timelines ?? {}).length;
+                for (let i = 0; empty() && i < limit / 16; i++) {
+                    await window.__clock.setup();
+                    await new Promise((r) => window.__clock.frame(r));
+                }
+            }, opt.timelineTimeout);
         if (html.includes("__timelines"))
             await page
                 .waitForFunction("window.__timelines && Object.keys(window.__timelines).length > 0", {
@@ -240,11 +256,27 @@ async function work(opt, mark, note, notes, cleanup) {
             await Promise.all([...document.images].map((i) => i.decode().catch(() => {})));
         });
         await page.addScriptTag({ path: PAGE_SCRIPT });
+        if (clocked) await page.addScriptTag({ path: TAPE_SCRIPT });
+        const ready = await page.evaluate(async () => {
+            for (let i = 0; i < 600; i++) {
+                if (window.__layers.lottieReady()) return true;
+                await window.__clock.setup?.();
+                await new Promise((r) => window.__clock.frame(r));
+            }
+        });
+        if (!ready) missing("a Lottie animation did not load");
         return page;
     };
-    const page = await openPage(browser);
-    const info = await page.evaluate(() => window.__layers.begin()),
-        { w, h } = info;
+    let page = await openPage(browser),
+        info = await page.evaluate(() => window.__layers.begin());
+    if (info.playing && !clocked) {
+        // A library animates by itself, which only shows once it runs. Open the page again, on our clock.
+        clocked = true;
+        await page.close();
+        page = await openPage(browser);
+        info = await page.evaluate(() => window.__layers.begin());
+    }
+    const { w, h } = info;
     if (w !== viewport.width || h !== viewport.height)
         await page.setViewport({ width: w, height: h, deviceScaleFactor: 1 });
     if (w % 2 || h % 2) throw new Error(`the frame is ${w}x${h}; H.264 needs even sizes`);
@@ -260,11 +292,22 @@ async function work(opt, mark, note, notes, cleanup) {
         const f = src.startsWith(server.address) ? resolve(project, shortName(src).replace(/[?#].*$/, "")) : null;
         return f?.startsWith(project + sep) && existsSync(f) ? f : null;
     };
-    const clips = (await page.evaluate((f) => window.__layers.sound(f), fps)).map((c) => ({
-        ...c,
-        file: onDisk(c.src),
-        src: shortName(c.src),
-    }));
+    const tracks = await page.evaluate((f) => window.__layers.sound(f), fps);
+    tracks.clips = tracks.clips.map((c) => ({ ...c, file: onDisk(c.src), src: shortName(c.src) }));
+    const sound = join(tmp, "sound.m4a");
+    const mixSound = () =>
+        mix(
+            tracks,
+            { start, end: start + N / fps, filmEnd: info.D },
+            sound,
+            missing,
+            signal,
+            tmp,
+            effects(browser, server, tmp),
+        );
+    // Effects need Chrome, so they run beside the captures. Everything else can wait until Chrome is closed.
+    const early = [tracks, ...tracks.clips, ...tracks.groups].some((t) => t.effects) ? mixSound() : null;
+    early?.catch(() => {}); // reported where it is awaited
     const meta = await Promise.all(
         info.vids.map(async (v) => {
             try {
@@ -278,7 +321,14 @@ async function work(opt, mark, note, notes, cleanup) {
     );
     for (const m of meta) if (!m.file) missing(m.unsupported);
     const cdp = await page.createCDPSession();
-    const { texts } = await page.evaluate((o) => window.__layers.analyse(o), { fps, start, frames: N, w, h });
+    if (clocked) {
+        const kept = await page.evaluate((o) => window.__layers.play(o), { fps, start, frames: N });
+        mark(`scripts ran, ${kept.tracks} things change`, 0.05);
+    }
+    const { texts } = await page.evaluate((o) => window.__layers.analyse(o), {
+        ...{ fps, start, frames: N, w, h },
+        sharp: !opt.motionBlur,
+    });
     if (texts && !opt.reference) await listFonts(page, cdp, new URL(server.address).origin).catch(() => {});
     await page.evaluate((m) => window.__layers.record(m), meta);
     mark("page analysed", 0.1);
@@ -345,7 +395,9 @@ async function work(opt, mark, note, notes, cleanup) {
         const share = Array(N).fill(0);
         for (const b of batches) for (const f of b.users ?? []) share[f] += cost(b) / b.users.length;
         const footage = sc.lines.map((l) => /^V /m.test(l)); // needs a picture of the footage too, so it is never cheaper
-        const chosen = new Set(share.flatMap((s, f) => (s > most * 1.1 && !footage[f] && !reasons[f] ? [f] : [])));
+        const chosen = new Set(
+            share.flatMap((s, f) => (s > most * 1.1 && !footage[f] && !sc.blurred[f] && !reasons[f] ? [f] : [])),
+        );
         const saved = batches
             .filter((b) => b.users?.length && b.users.every((f) => chosen.has(f) || reasons[f]))
             .reduce((sum, b) => sum + cost(b), 0);
@@ -384,7 +436,7 @@ async function work(opt, mark, note, notes, cleanup) {
 
     /* ---------- the scene file, which the native programs read ---------- */
     const full = new Map(); // frame -> picture of the whole page
-    const writeScene = () => {
+    const writeScene = (sharp) => {
         const lines = [`scene1 ${w} ${h} ${fps} ${N} ${sc.bg}`];
         sheets.forEach((file, i) => lines.push(`sheet ${i} ${encode(file)}`));
         lines.push(...outlineLines);
@@ -397,7 +449,11 @@ async function work(opt, mark, note, notes, cleanup) {
         let last = null;
         for (let f = 0; f < N; f++) {
             // during the self-check, a frame that Chrome will draw whole has no picture yet and stays empty
-            const line = full.has(f) ? `F ${full.get(f)}` : reasons[f] ? "F" : "F\n" + sc.lines[f];
+            const line = full.has(f)
+                ? `F ${full.get(f)}`
+                : reasons[f]
+                  ? "F"
+                  : "F\n" + ((!sharp && sc.blurred[f]) || sc.lines[f]);
             lines.push(line === last ? "=" : line);
             last = line;
         }
@@ -464,7 +520,7 @@ async function work(opt, mark, note, notes, cleanup) {
                 frameArgs.push("--frame", String(f), png);
             }
             const out = await run(compositor, [
-                writeScene(),
+                writeScene(true), // Chrome's screenshots have no motion blur
                 "--check",
                 ...stillArgs,
                 ...frameArgs,
@@ -598,15 +654,20 @@ async function work(opt, mark, note, notes, cleanup) {
         return found;
     }
 
+    const unblurred = opt.reference ? [] : fullFrames.filter((f) => sc.blurred[f]);
+    if (unblurred.length)
+        note(
+            `${unblurred.length} frames have no motion blur, because Chrome drew them whole: ${unblurred[0]}-${unblurred.at(-1)}`,
+        );
     const scene = writeScene();
+    await early;
     await closeChrome();
     const prepared = Date.now();
     mark("chrome closed", 0.3);
 
     /* ---------- composite and encode ---------- */
     mkdirSync(dirname(output), { recursive: true });
-    const picture = join(tmp, "picture.mp4"),
-        sound = join(tmp, "sound.m4a");
+    const picture = join(tmp, "picture.mp4");
     const limits = opt.videoBitrate ? ["--bitrate", opt.videoBitrate] : [];
     if (opt.maxBitrate) limits.push("--max-bitrate", opt.maxBitrate, "--buffer", opt.bufferSize);
     if (opt.keyframeInterval) limits.push("--keyframes", Math.max(1, Math.round(opt.keyframeInterval * fps)));
@@ -637,10 +698,7 @@ async function work(opt, mark, note, notes, cleanup) {
             return onCpu();
         }
     };
-    const [soundClips] = await Promise.all([
-        mix(clips, { start, end: start + N / fps, filmEnd: info.D }, sound, missing, signal),
-        compose(),
-    ]);
+    const [soundClips] = await Promise.all([early ?? mixSound(), compose()]);
     const partial = `${output}.${process.pid}.part`; // a failed render never leaves half a video under the real name
     cleanup.push(() => rmSync(partial, { force: true }));
     await joinFiles(picture, soundClips ? sound : null, partial, signal);

@@ -144,20 +144,18 @@ test("what the engine cannot do goes to HyperFrames, with the same options, or i
 test("every feature the engine lacks is noticed", () => {
     const seen = (html) => unsupported([html], work).length;
     for (const html of [
-        '<audio data-fx-chain="[]">',
         "<audio data-automation='{}'>",
-        `<audio data-automation='{"version":1,"lanes":[{"target":"volume","points":[{"t":0,"v":1,"curve":0.5}]}]}'>`,
-        `<audio data-automation='{"version":1,"lanes":[{"target":"fx.a.gain","points":[{"t":0,"v":1}]}]}'>`,
         "<div data-hidden>",
-        '<div data-motion-blur="on">',
         '<div data-lottie-src="a.json">',
         '<html data-composition-variables="[]">',
         '<div data-start="intro + 0.5">',
         '<div data-start="0" data-playback-rate="1:2">',
         '<img src="a.gif">',
         '<video src="https://example.com/a.mp4">',
-        "<script>requestAnimationFrame(draw)</script>",
         "<script>window.__hyperframes.getVariables()</script>",
+        `<audio data-automation='{"version":1,"lanes":[{"target":"speed","points":[{"t":0,"v":1}]}]}'>`,
+        "<script>new DotLottieWorker({})</script>",
+        "<script>requestAnimationFrame(() => list.scrollTo(0, 9))</script>",
     ])
         assert.ok(seen(html), html);
     for (const html of [
@@ -166,6 +164,10 @@ test("every feature the engine lacks is noticed", () => {
         '<audio data-automation="{&quot;version&quot;:1,&quot;lanes&quot;:[{&quot;target&quot;:&quot;volume&quot;,&quot;points&quot;:[{&quot;t&quot;:0,&quot;v&quot;:0.5}]}]}">',
         "<script>tl.to('#a', { x: 1 })</script>",
         '<div data-hidden-note="x">',
+        '<div data-motion-blur="on">',
+        `<audio data-automation='{"version":1,"lanes":[{"target":"fx.a.gain","points":[{"t":0,"v":1,"curve":0.5}]}]}'>`,
+        "<script>requestAnimationFrame(draw)</script>",
+        "<script>lottie.loadAnimation({})</script>",
     ])
         assert.equal(seen(html), 0, html);
 });

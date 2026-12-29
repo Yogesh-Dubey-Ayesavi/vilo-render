@@ -1,0 +1,174 @@
+// Lottie, scripts on the clock, motion blur and sound effects. What each page should show is worked out here, because
+// Chrome alone cannot say: its own screenshots have no motion blur, and a script does not wait for them.
+import assert from "node:assert/strict";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { join } from "node:path";
+import { after, before, test } from "node:test";
+import { gpu, loudness, render, similarity, tool, workspace } from "./tools.js";
+
+let work;
+before(() => {
+    work = workspace();
+});
+after(() => rmSync(work, { recursive: true, force: true }));
+
+const W = 320,
+    H = 240;
+function page(name, body, { duration = 1, root = "" } = {}) {
+    const dir = join(work, name);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(
+        join(dir, "index.html"),
+        `<!doctype html><html><head><style>body{margin:0}#root{position:relative;overflow:hidden;width:${W}px;height:${H}px;background:#000}#root>*{position:absolute}</style></head><body>
+    <div id="root" data-composition-id="main" data-start="0" data-duration="${duration}" data-width="${W}" data-height="${H}" ${root}>${body}</div></body></html>`,
+    );
+    return dir;
+}
+/** One frame in shades of grey, as at(x, y) from 0 to 255. */
+function picture(file, frame) {
+    const r = spawnSync("ffmpeg", [
+        ...["-v", "error", "-i", file, "-vf", `select=eq(n\\,${frame}),scale=out_range=pc,format=gray`],
+        ...["-frames:v", "1", "-f", "rawvideo", "-"],
+    ]);
+    assert.equal(r.stdout.length, W * H, String(r.stderr));
+    return (x, y) => r.stdout[y * W + x];
+}
+/** Where the white part of a row begins, from the light in the 60 pixels around it. */
+const edge = (at, y) => [...Array(W).keys()].findIndex((x) => at(x, y) > 127);
+const near = (a, b, by, what) => assert.ok(Math.abs(a - b) <= by, `${what}: ${a} instead of ${b}`);
+const quality = gpu ? "high" : "delivery";
+
+test("Lottie players are shown at each frame's time, counted from their own part of the film", async () => {
+    // A stand-in with the functions that lottie-web and dotLottie players have. It plays by itself until it is stopped.
+    const player = (id, more) =>
+        `{ wrapper: ${id}, totalFrames: 60, isLoaded: true, show(f) { ${id}.style.transform = "translateX(" + 4 * f + "px)" }, ${more} }`;
+    const dir = page(
+        "lottie",
+        `<b id="a" style="top:20px;width:20px;height:20px;background:#fff"></b>
+        <div data-composition-id="late" data-start="0.5" data-duration="0.5" style="top:100px"><b id="b" style="position:absolute;width:20px;height:20px;background:#fff"></b></div>
+        <script>window.__hfLottie = [
+            ${player("a", "frameRate: 60, goToAndStop(f) { this.show(f) }")},
+            ${player("b", "duration: 1, pause() {}, setFrame(f) { this.show(f) }")}];</script>`,
+    );
+    const output = join(work, "lottie.mp4"),
+        report = await render({ dir, output, quality });
+    assert.equal(report.fullPageFrames, 0);
+    near(edge(picture(output, 10), 30), 80, 1, "the first player at frame 10");
+    near(edge(picture(output, 21), 110), 48, 1, "the second player, 6 frames after it began");
+});
+
+test("scripts on the clock do in every frame what they would do in a browser", async () => {
+    const dir = page(
+        "clock",
+        `<b id="a" style="top:20px;width:20px;height:20px;background:#fff"></b>
+        <b id="b" style="top:80px;width:20px;height:20px;background:#fff;transition:transform .4s linear"></b>
+        <canvas id="c" width="320" height="20" style="top:140px"></canvas>
+        <script>
+            const began = performance.now(), g = c.getContext("2d");
+            requestAnimationFrame(function step(now) {
+                a.style.left = (now - began) / 1000 * 200 + "px";
+                g.clearRect(0, 0, 320, 20);
+                g.fillStyle = "#fff";
+                g.fillRect((Date.now() - first) / 1000 * 150, 0, 20, 20);
+                requestAnimationFrame(step);
+            });
+            const first = Date.now();
+            setTimeout(() => (b.style.transform = "translateX(200px)"), 300);
+        </script>`,
+    );
+    const output = join(work, "clock.mp4"),
+        again = join(work, "clock2.mp4");
+    await render({ dir, output, quality });
+    const at = picture(output, 15); // half a second
+    near(edge(at, 30), 100, 5, "moved by requestAnimationFrame");
+    near(edge(at, 90), 100, 10, "in the middle of a transition that a timer started");
+    near(edge(at, 150), 75, 5, "painted on a canvas");
+    await render({ dir, output: again, quality });
+    assert.equal(similarity(output, again).worst, 1, "two renders differ");
+});
+
+test("motion blur is the average over the time the shutter is open", async () => {
+    const body = `<style>@keyframes go{from{transform:translateX(0)}to{transform:translateX(900px)}}@keyframes turn{to{transform:rotate(720deg)}}</style>
+        <b style="left:-300px;top:20px;width:100px;height:20px;background:#fff;animation:go 1s linear both"></b>
+        <b style="left:-300px;top:60px;width:100px;height:20px;font:20px/20px Arial;background:#fff;color:#fff;border-radius:1px;animation:go 1s linear both" data-motion-blur="off">x</b>
+        <b style="left:200px;top:120px;width:100px;height:100px;border-radius:2px;background:linear-gradient(#fff,#fff);animation:turn 1s linear both"></b>
+        <b style="left:20px;top:140px;width:40px;height:40px;background:#fff"></b>`;
+    const dir = page("blur", body, { root: 'data-motion-blur="on" data-motion-blur-shutter="360"' }),
+        output = join(work, "blur.mp4"),
+        sharp = join(work, "sharp.mp4");
+    const report = await render({ dir, output, quality });
+    assert.equal(report.fullPageFrames, 0, report.warnings.join("; "));
+    // 30 pixels a frame: at frame 15 the box begins at 150, and its edge is a ramp from 135 to 165.
+    const at = picture(output, 15);
+    for (const [x, light] of [
+        [130, 0],
+        [142, 64],
+        [150, 132],
+        [157, 191],
+        [175, 255],
+        [250, 124],
+        [270, 0],
+    ])
+        near(at(x, 30), light, 9, `the smear at ${x}`);
+    near(at(145, 70), 0, 6, "left of what has no blur");
+    near(at(155, 70), 255, 6, "inside what has no blur");
+    near(at(40, 160), 255, 3, "something that stands still");
+    near(at(250, 170), 255, 3, "the middle of what turns");
+    const corner = at(250 + 57, 170); // outside the square, but the corner passes there
+    assert.ok(corner < 250, `the corner's path is ${corner}`);
+    await render({ dir, output: sharp, quality, pageMotionBlur: "off" });
+    near(picture(sharp, 15)(145, 30), 0, 6, "the smear with --page-motion-blur=off");
+});
+
+test("motion blur over glass and blend modes keeps what is behind", async () => {
+    const dir = page(
+        "blur-glass",
+        `<style>@keyframes go{to{transform:translateX(200px)}}</style>
+        <i style="inset:0;background:#808080"></i>
+        <b style="left:20px;top:20px;width:80px;height:60px;backdrop-filter:blur(4px);background:#ffffff01;animation:go .5s linear both"></b>
+        <b style="left:20px;top:120px;width:80px;height:60px;background:#808080;mix-blend-mode:multiply;animation:go .5s linear both"></b>`,
+        { duration: 0.5, root: 'data-motion-blur="on"' },
+    );
+    const output = join(work, "glass.mp4");
+    await render({ dir, output, quality });
+    const at = picture(output, 7);
+    near(at(150, 50), 128, 5, "seen through the glass");
+    near(at(150, 150), 64, 5, "multiplied");
+    near(at(300, 150), 128, 5, "the page");
+});
+
+test("effect chains and automation change the sound", async () => {
+    const tone = (name, hz) =>
+        tool("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", `sine=${hz}:d=1`, join(work, "sound", name)]);
+    const chain = (type, params, id = "f") =>
+        `data-fx-chain='${JSON.stringify({ version: 1, nodes: [{ type, id, params }] })}'`;
+    const make = async (body, root) => {
+        const output = join(work, "sound.mp4"),
+            dir = page("sound", body, { root });
+        tone("high.wav", 6000);
+        const report = await render({ dir, output, quality });
+        assert.deepEqual(report.warnings, []);
+        return loudness(output);
+    };
+    const audio = (more) => `<audio src="high.wav" data-start="0" data-duration="1" ${more}></audio>`;
+    const plain = await make(audio("")),
+        low = await make(audio(chain("lowpass", { frequency: 300 }))),
+        grouped = await make(
+            audio('data-audio-group="g"') +
+                `<hf-audio-group id="g" data-volume="0.5" ${chain("lowpass", { frequency: 300 })}></hf-audio-group>`,
+        ),
+        all = await make(audio(""), chain("lowpass", { frequency: 300 }));
+    const lane = {
+        target: "volume",
+        points: [
+            { t: 0, v: 0, curve: 1 },
+            { t: 1, v: 1 },
+        ],
+    }; // rises late
+    const rising = await make(audio(`data-automation='${JSON.stringify({ version: 1, lanes: [lane] })}'`));
+    assert.ok(low < plain - 25, `a low-pass filter leaves ${low} dB of ${plain} dB`);
+    near(grouped, low - 6, 1.5, "a group at half volume with the same filter");
+    near(all, low, 1.5, "the same filter on everything");
+    near(rising, plain - 9.5, 1, "a curved volume lane"); // the mean of t^8 is 1/9
+});

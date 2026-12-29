@@ -44,7 +44,7 @@
   ],
   "scripts": {
     "build": "node bin/vilo-render.js --build",
-    "test": "node --test test/render.test.js test/video.test.js test/draw.test.js test/hyperframes.test.js",
+    "test": "node --test test/render.test.js test/video.test.js test/draw.test.js test/features.test.js test/hyperframes.test.js",
     "format": "prettier --write . && clang-format -i native/cpu.cpp native/draw.hpp native/vulkan.hpp",
     "format:check": "prettier --check . && clang-format --dry-run --Werror native/cpu.cpp native/draw.hpp native/vulkan.hpp",
     "format:swift": "swift format -i native/gpu.swift",

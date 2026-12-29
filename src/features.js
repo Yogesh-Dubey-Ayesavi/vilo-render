@@ -1,15 +1,12 @@
 // What a page can ask for that this engine does not do. Found before rendering, so nothing goes missing without a word.
 import { existsSync, readFileSync } from "node:fs";
-import { resolve, sep } from "node:path";
+import { dirname, resolve, sep } from "node:path";
 
 const attribute = (names) => new RegExp(`<[a-z][^<>]*\\sdata-(?:${names})(?=[\\s=>/])`, "i");
 const IN_PAGE = [
     [attribute("composition-variables|variable-values|var-[a-z]+"), "page variables"],
-    [attribute("fx-chain|audio-group"), "sound effects or sound groups"],
     [attribute("hidden"), "hidden elements (data-hidden)"],
-    [attribute("motion-blur[a-z-]*|hf-motion-blur[a-z-]*"), "motion blur"],
     [attribute("color-grading|color-group|vfx-[a-z-]+"), "colour grading or visual effects"],
-    [attribute("lottie-src"), "Lottie animations"],
     [attribute("requires-webgpu|hf-3d"), "WebGPU or 3D scenes"],
     [attribute("hf-studio-[a-z-]+|hf-auto-start"), "edits made in HyperFrames Studio"],
     [
@@ -20,33 +17,32 @@ const IN_PAGE = [
     [/<img\b[^<>]*\ssrc=["'][^"']+\.(?:gif|apng)\b/i, "animated images"],
     [/<(?:video|audio|source)\b[^<>]*\ssrc=["']https?:/i, "video or sound from the internet"],
 ];
+const NO_PLAYER = attribute("lottie-src");
+const CLOCK =
+    /\b(?:requestAnimationFrame|setInterval|setTimeout)\s*\(|\bperformance\s*\.\s*now\b|\bDate\s*\.\s*now\b|\bnew\s+Date\s*\(\s*\)/;
+// What a script on the clock can do that tape.js does not see.
+const UNSEEN = [
+    [/\bnew\s+(?:Shared)?Worker\s*\(|\btransferControlToOffscreen\b/, "scripts that animate in a web worker"],
+    [/\.scroll(?:To|By|IntoView)\s*\(|\.scroll(?:Top|Left)\s*[-+*/]?=(?!=)/, "scripts that scroll the page"],
+    [/\battachShadow\s*\(/, "scripts that animate inside a shadow root"],
+];
 const IN_SCRIPTS = [
-    [/\b__hyperframes\b|\b__hf\w*/, "HyperFrames' own page functions"],
-    [
-        /\b(?:requestAnimationFrame|setInterval|setTimeout)\s*\(|\bperformance\s*\.\s*now\b|\bDate\s*\.\s*now\b|\bnew\s+Date\s*\(\s*\)/,
-        "scripts that run on the clock instead of the timeline",
-    ],
-    [/\blottie\s*\.|\bHyperShader\b/i, "Lottie or shader transitions"],
+    [/\b__hyperframes\b|\b__hf(?!Lottie\b)\w*/, "HyperFrames' own page functions"],
+    [/\bHyperShader\b/i, "shader transitions"],
+    [/\bDotLottieWorker\b/, "Lottie animations that play in a web worker"],
 ];
 
-/** Straight volume lanes are done here; curved ones, and lanes that move anything else, are not. */
-function plainLanes(text) {
+/** Lanes may move the volume and the effects, not the speed. */
+function goodLanes(text) {
     for (const [, double, single] of text.matchAll(/<[a-z][^<>]*\sdata-automation=(?:"([^"]*)"|'([^']*)')/gi)) {
         try {
             const { version, lanes } = JSON.parse(
                 (double ?? single).replace(/&quot;|&#34;/g, '"').replace(/&amp;/g, "&"),
             );
-            if (
-                version !== 1 ||
-                !lanes.every(
-                    (l) =>
-                        l.target === "volume" &&
-                        l.points.every(
-                            (p) => Number.isFinite(p.t) && Number.isFinite(p.v) && !p.curve && p.viaX === undefined,
-                        ),
-                )
-            )
-                return false;
+            const good = (l) =>
+                /^(volume|fx\..+)$/.test(l.target) &&
+                l.points.every((p) => Number.isFinite(p.t) && Number.isFinite(p.v));
+            if (version !== 1 || !lanes.every(good)) return false;
         } catch {
             return false;
         }
@@ -54,24 +50,48 @@ function plainLanes(text) {
     return true;
 }
 
+/** The page without its scripts, and the text of the scripts that are not libraries. */
+function parts(source, project) {
+    const scripts = [],
+        seen = new Set();
+    const read = (address, from) => {
+        const file = resolve(from, address.replace(/[?#].*$/, ""));
+        if (seen.has(file) || !file.startsWith(project + sep) || !existsSync(file)) return;
+        seen.add(file);
+        add(readFileSync(file, "utf8"), dirname(file));
+    };
+    const add = (code, from) => {
+        scripts.push(code);
+        for (const [, address] of code.matchAll(/\b(?:from|import)\s*\(?\s*["'](\.{0,2}\/[^"']+)["']/g))
+            if (!LIBRARY.test(address)) read(address, address.startsWith("/") ? project : from);
+    };
+    const page = source
+        .replace(/<!--[\s\S]*?-->/g, "")
+        .replace(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi, (_, attributes, code) => {
+            const src = /\ssrc=["']([^"']+)/i.exec(attributes)?.[1];
+            if (!src) add(code, project);
+            else if (!LIBRARY.test(src)) read(src, project);
+            return "";
+        });
+    return { page, scripts };
+}
+const LIBRARY = /^[a-z]+:|\.min\.js|gsap|lottie/i;
+
+/** Whether scripts follow the clock instead of the timeline. */
+export const usesClock = (sources, project) =>
+    sources.some((s) => parts(s, project).scripts.some((code) => CLOCK.test(code)));
+
 /** sources: the text of index.html and of every file it brings in. */
 export function unsupported(sources, project) {
     const found = new Set();
     for (const source of sources) {
-        const text = source.replace(/<!--[\s\S]*?-->/g, ""),
-            scripts = [];
-        const page = text.replace(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi, (_, attributes, code) => {
-            const src = /\ssrc=["']([^"']+)/i.exec(attributes)?.[1];
-            if (!src) scripts.push(code);
-            else if (!/^[a-z]+:|\.min\.js|gsap/i.test(src)) {
-                const file = resolve(project, src.replace(/[?#].*$/, ""));
-                if (file.startsWith(project + sep) && existsSync(file)) scripts.push(readFileSync(file, "utf8"));
-            }
-            return "";
-        });
+        const { page, scripts } = parts(source, project);
         for (const [pattern, name] of IN_PAGE) if (pattern.test(page)) found.add(name);
-        if (!plainLanes(page)) found.add("curved or effect automation lanes");
-        for (const code of scripts) for (const [pattern, name] of IN_SCRIPTS) if (pattern.test(code)) found.add(name);
+        if (NO_PLAYER.test(page) && !scripts.some((code) => /lottie|bodymovin/i.test(code)))
+            found.add("data-lottie-src without a script that plays it");
+        if (!goodLanes(page)) found.add("automation lanes that change speed or cannot be read");
+        const patterns = scripts.some((code) => CLOCK.test(code)) ? [...IN_SCRIPTS, ...UNSEEN] : IN_SCRIPTS;
+        for (const code of scripts) for (const [pattern, name] of patterns) if (pattern.test(code)) found.add(name);
     }
     return [...found];
 }

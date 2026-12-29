@@ -47,6 +47,7 @@ export interface RenderOptions {
     resolution?: string;
     hdr?: boolean;
     docker?: boolean;
+    background?: boolean;
     variables?: string | Record<string, unknown>;
     variablesFile?: string;
     strictVariables?: boolean;

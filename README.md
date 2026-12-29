@@ -50,6 +50,7 @@ It is made for programmatic video: captioned reels, templates filled from data, 
 - **No GPU needed, but used when present.** It runs on a cloud server without a GPU, and [speeds up by itself](#graphics-hardware) when it finds graphics hardware
 - **Video, text, images and audio** in one render, with trimming, playback speed, volume and fades
 - **CSS and [GSAP](https://gsap.com) animation:** movement, scale, rotation, opacity, blur, masks and blend modes
+- **[Lottie](#lottie-scripts-motion-blur-and-sound-effects), scripts, motion blur and sound effects,** written as HyperFrames pages write them
 - **Self-checking:** it compares sample frames with real Chrome screenshots
 - **A render report** with timings, frame counts and warnings, such as a missing file
 - **A CLI and a Node.js API** with TypeScript types
@@ -372,10 +373,17 @@ One outer element holds the video. Everything timed goes inside it.
 
 For GSAP, create a paused timeline and register it: `window.__timelines = { main: tl }`.
 
+### Lottie, scripts, motion blur and sound effects
+
+- **Lottie:** load it with [lottie-web](https://github.com/airbnb/lottie-web) as usual. Put a dotLottie player in `window.__hfLottie = [player]`. The SVG renderer is the fastest, because most of its shapes are drawn without screenshots.
+- **Scripts on the clock:** `requestAnimationFrame`, timers, `Date`, transitions and canvas drawing follow the film's time, not the computer's. The scripts run once from the start of the film, so `--start` does not make them quicker. A canvas needs a screenshot for every frame it changes in. `Math.random` gives the same numbers in every render.
+- **Motion blur:** put `data-motion-blur="on"` on the outer element. `data-motion-blur-shutter` is the shutter angle in degrees (default 240). `data-motion-blur="off"` on a layer keeps it sharp. It blurs layers that move, turn or grow, not shapes that change inside a layer.
+- **Sound effects:** `data-fx-chain`, `data-automation` and `<hf-audio-group>` work on sound, on groups and on the outer element. They run HyperFrames' own effects code, so they sound the same.
+
 ## Limits
 
 - It writes **MP4 (H.264)** only, with an even width and height.
-- **Lottie, WebGPU, 3D scenes, motion blur, audio effect chains and scripts that run on the clock** are not supported. The engine looks for them before it starts and tells you, so they are not silently left out.
+- **WebGPU, HyperFrames' 3D scenes, shader transitions, colour grading, page variables, and scripts that scroll or animate in a web worker or shadow root** are not supported. The engine looks for them before it starts and tells you, so they are not silently left out.
 - **The self-check is a sample**, not every frame. The report says how many arrangements were not checked.
 - **Intel and AMD processors** need AVX2, which most made since about 2015 have.
 - Windows is not supported yet.
@@ -393,7 +401,10 @@ src/subtitles.js     Reads .srt and .vtt files
 src/options.js       Every option and its checks
 src/page.js          Runs in Chrome: finds the layers and records their animation
 src/outlines.js      Fonts and SVG paths as outlines, for layers that are drawn without Chrome
+src/clock.js         Runs in Chrome: makes scripts follow the film's time
+src/tape.js          Runs in Chrome: keeps what scripts did, so any frame can be shown again
 src/sound.js         Mixes the audio
+src/effects.js       Runs sound through effect chains
 src/features.js      What the engine cannot do, and how it notices
 native/cpu.cpp       The CPU compositor and encoder
 native/draw.hpp      Draws text and SVG shapes from their outlines
@@ -422,5 +433,7 @@ Contributions are welcome, and you do not have to write code. A page that render
 ## License
 
 [MIT](LICENSE) © Yogesh Dubey. You can use, change and share it, also in commercial work, as long as you keep the license notice.
+
+The sound effects in `src/vendor` are from [HyperFrames](https://github.com/heygen-com/hyperframes), © HeyGen, Inc., under the [Apache License 2.0](src/vendor/LICENSE-hyperframes).
 
 FFmpeg, x264 and Chrome are installed separately and have their own licenses.

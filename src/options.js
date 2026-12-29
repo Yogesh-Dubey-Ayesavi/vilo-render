@@ -39,6 +39,7 @@ export const OPTIONS = {
     debug: ["boolean", native, "Keep the working files"],
     hdr: ["boolean", on, "HDR output"],
     docker: ["boolean", on, "Render inside Docker"],
+    background: ["boolean", on, "Keep rendering after the command returns"],
     resolution: ["string", theirs, "Scale the output, such as 4k"],
     variables: ["string", theirs, "Values for the page's variables, as JSON"],
     "variables-file": ["string", theirs, "The same, from a file"],
@@ -59,7 +60,7 @@ export const OPTIONS = {
         none,
         "Leave out files from outside the project, which this engine always does",
     ],
-    "page-motion-blur": ["string", none, "off disables the page's motion blur"],
+    "page-motion-blur": ["string", native, "off leaves out the motion blur that the page asks for"],
     "max-concurrent-renders": ["string", none, "Limit for the HyperFrames server"],
     "video-frame-format": ["string", none, "How footage is unpacked; this engine reads it directly"],
     "browser-gpu": ["boolean", none, "GPU for Chrome"],
@@ -192,10 +193,13 @@ export function settings(o) {
         reference: !!o.reference,
         keep: !!o.debug,
         vulkan: !!o.vulkan,
+        motionBlur: o.pageMotionBlur === undefined,
         gpu: o.gpu ?? (software.length ? false : undefined), // these are x264's own, so they choose the CPU
         chrome: o.chrome,
         hyperframes: o.hyperframes,
     };
+    if (!s.motionBlur && o.pageMotionBlur !== "off")
+        throw new Error(`--page-motion-blur can only be off, not "${o.pageMotionBlur}"`);
     if (s.crf > 51) throw new Error("--crf must be at most 51");
     if (s.end !== undefined && s.end <= s.start) throw new Error("--end must be after --start");
     if (!/^[a-z]+$/.test(s.preset)) throw new Error(`--preset "${s.preset}" is not an x264 preset`);

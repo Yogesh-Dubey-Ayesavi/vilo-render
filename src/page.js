@@ -121,13 +121,42 @@
         }
         return found;
     };
+    // Lottie players: those of lottie-web, and any that the page puts in window.__hfLottie, as HyperFrames asks.
+    const lotties = () => {
+        const player = window.lottie ?? window.bodymovin;
+        return new Set([...(window.__hfLottie ?? []), ...(player?.getRegisteredAnimations?.() ?? [])]);
+    };
+    L.lottieReady = () => [...lotties()].every((a) => a.isLoaded !== false);
+    /** Shows each Lottie animation at the page's time, counted from the start of the composition it is in. */
+    const seekLotties = (t) => {
+        for (const a of lotties()) {
+            const el = a.wrapper ?? a.canvas,
+                host = el?.closest?.("[data-composition-id]"),
+                at = Math.max(0, t - (host && host !== root ? num(host, "data-start", 0) : 0)),
+                total = a.totalFrames;
+            if (!(total > 0)) continue;
+            const rate = a.goToAndStop ? a.frameRate : total / a.duration; // DotLottie has no frame rate
+            let frame = at * rate;
+            if (a.loop === true) {
+                frame %= total;
+                if (total - frame < 1e-6) frame = 0;
+            } else if (frame >= total) frame = total - 1;
+            if (a.goToAndStop) a.goToAndStop(frame, true);
+            else {
+                a.pause?.();
+                a.setFrame?.(Math.min(frame, total - 1));
+            }
+        }
+    };
     L.seek = (t) => {
+        seekLotties(t);
         for (const [tl, from] of timelines()) {
             const at = Math.max(0, t - from);
             tl.pause && tl.pause();
             tl.totalTime ? tl.totalTime(at, false) : tl.seek(at);
         }
-        for (const a of document.getAnimations()) anims.add(a);
+        // While a page's clock runs, tape.js looks after the animations that its scripts start.
+        if (!window.__clock?.run || !anims.size) for (const a of document.getAnimations()) anims.add(a);
         for (const a of anims) {
             const el = a.effect && a.effect.target;
             let s = 0;
@@ -140,7 +169,9 @@
                 a.currentTime = Math.max(0, t - s) * 1000;
             } catch {}
         }
+        L.tape?.(t);
     };
+    L.note = (text) => notes.add(text);
     const inWin = (c, t) => t >= c.start - 1e-6 && (t < c.end - 1e-6 || (!c.video && c.end >= D - 1e-6));
     const shown = (c, t) => {
         for (let k = c; k; k = k.parent) if (!inWin(k, t)) return false;
@@ -154,7 +185,9 @@
                 c.video ? "important" : "",
             );
     };
-    const frameTime = (f) => (Math.round(t0 * fps) + f) / fps;
+    // Frames from N on are not in the film: they are moments while the shutter is open, for motion blur.
+    let moments = [];
+    const frameTime = (f) => (Math.round(t0 * fps) + (f < N ? f : moments[f - N])) / fps;
 
     // Sound clips, with the volume their scripts give them. Runs after begin(), so every time counts from the page's start.
     L.sound = (fps) => {
@@ -181,6 +214,9 @@
                 volume: num(el, "data-volume", 1),
                 fadeIn: Math.max(0, num(el, "data-fade-in", 0)),
                 fadeOut: Math.max(0, num(el, "data-fade-out", 0)),
+                effects: el.getAttribute("data-fx-chain"),
+                automation: el.getAttribute("data-automation"),
+                group: el.getAttribute("data-audio-group"),
             });
         }
         // A timeline may change el.volume. The browser stops at 1, so the value is kept beside it.
@@ -207,14 +243,17 @@
             }
             L.seek(0);
         }
-        // A volume lane replaces what scripts do. Its points count from the clip's start and multiply data-volume.
-        for (const c of clips) {
-            const lane = JSON.parse(c.el.getAttribute("data-automation") || "null")?.lanes.find(
-                (l) => l.target === "volume" && l.points.length,
-            );
-            if (lane) c.points = [...lane.points].sort((a, b) => a.t - b.t).map((p) => ({ t: p.t, v: p.v * c.volume }));
-        }
-        return clips.map(({ el, now, ...c }) => c);
+        const groups = [...document.querySelectorAll("hf-audio-group")].map((el) => ({
+            id: el.id,
+            volume: num(el, "data-volume", 1),
+            effects: el.getAttribute("data-fx-chain"),
+            automation: el.getAttribute("data-automation"),
+        }));
+        return {
+            clips: clips.map(({ el, now, ...c }) => c),
+            groups,
+            effects: root.getAttribute("data-fx-chain"), // of everything together
+        };
     };
 
     // HyperFrames lays out the page before it renders: the root clips, and every timed element directly inside it is
@@ -267,7 +306,14 @@
             src: v.currentSrc || v.src || v.querySelector("source")?.src || "",
             start: num(v, "data-start", 0),
         }));
+        // GSAP animations that are not in a timeline of ours play by themselves, so they need the clock.
+        const ours = new Set(timelines().keys()),
+            all = window.gsap?.globalTimeline;
+        const playing = all
+            ?.getChildren(false)
+            .some((a) => !ours.has(a) && !a.paused() && (a.totalDuration() > 0.01 || a.getChildren));
         return {
+            playing: !!playing || !!window.__clock?.wanted,
             w: num(root, "data-width", 1080),
             h: num(root, "data-height", 1920),
             D,
@@ -325,9 +371,45 @@
     const len = (s, size) => (s.endsWith("%") ? (parseFloat(s) / 100) * size : parseFloat(s));
     const lenOK = (s) => /^-?[\d.e+-]+(px|%)?$/.test(s);
 
+    /* ---------- motion blur ---------- */
+    let shutter = null; // { from, to: when it opens and closes, in frames; samples; points: moments to look at }
+    const readShutter = () => {
+        if (root.getAttribute("data-motion-blur") !== "on") return null;
+        const read = (name, low, high) => {
+            const v = parseFloat(root.getAttribute("data-motion-blur-" + name));
+            return isFinite(v) ? Math.min(high, Math.max(low, v)) : null;
+        };
+        const angle = read("shutter", 0, 720) ?? 240,
+            from = (read("phase", -360, 360) ?? -angle / 2) / 360,
+            to = from + angle / 360;
+        if (!angle) return null;
+        // What scripts move is known for whole frames only, so there the neighbouring frames are used.
+        const points = L.tape
+            ? Array.from({ length: Math.ceil(to) - Math.floor(from) + 1 }, (_, i) => Math.floor(from) + i)
+            : angle > 360
+              ? [0, 1, 2, 3, 4].map((i) => from + ((to - from) * i) / 4)
+              : [from, (from + to) / 2, to];
+        const samples = read("samples", 2, 64);
+        return { from, to, samples: samples && Math.round(samples), points: points.map((p) => +p.toFixed(9)) };
+    };
+    // poses[f]: the frame numbers (some of them moments) to look at for frame f, one for each of shutter.points
+    let poses = [];
+
     /* ---------- analysis ---------- */
     const atomicTag = (el) => el instanceof SVGSVGElement || el.tagName === "CANVAS" || el.tagName === "IFRAME";
-    const SKIP = new Set(["SCRIPT", "STYLE", "AUDIO", "TEMPLATE", "LINK", "META", "SOURCE", "TRACK", "BR", "NOSCRIPT"]);
+    const SKIP = new Set([
+        "SCRIPT",
+        "STYLE",
+        "AUDIO",
+        "TEMPLATE",
+        "LINK",
+        "META",
+        "SOURCE",
+        "TRACK",
+        "BR",
+        "NOSCRIPT",
+        "HF-AUDIO-GROUP",
+    ]);
     let els = [],
         info = new Map(),
         touched = new Map();
@@ -342,7 +424,7 @@
     const prepare = (o) => {
         ({ fps, start: t0, frames: N, w: W, h: H } = o);
         const st = document.createElement("style");
-        st.textContent = `*,*::before,*::after{transition:none!important}
+        st.textContent = `hf-audio-group{display:none!important}*,*::before,*::after{transition:none!important}
   html.lyr--neu [lyr-t]{transform:matrix(1,0,0,1,0,0)!important;translate:none!important;rotate:none!important;scale:none!important;will-change:auto!important}
   html.lyr--neu [lyr-g]{opacity:1!important;isolation:isolate!important;filter:none!important;clip-path:none!important;mask:none!important;-webkit-mask:none!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important;mix-blend-mode:normal!important;will-change:auto!important}
   html.lyr--neu [lyr-c]{overflow:clip!important;overflow-clip-margin:20000px!important;contain:none!important}
@@ -376,8 +458,9 @@
         return tm;
     };
     // For a second browser that only takes screenshots of whole frames.
-    L.follow = (o) => {
+    L.follow = async (o) => {
         L.begin();
+        await L.play?.(o);
         prepare(o);
         L.seek(0.001);
         L.seek(0);
@@ -513,7 +596,7 @@
         const candList = [...cand];
         for (const el of candList) info.get(el).fr = [];
         const layoutKey = [];
-        for (let f = 0; f < N; f++) {
+        const readFrame = (f) => {
             const t = frameTime(f);
             L.seek(t);
             applyVisibility(t);
@@ -535,7 +618,7 @@
                             content +=
                                 attrs(x) + (x.getAttribute("style") || "") + (touched.get(x).kids ? x.innerHTML : "");
                 }
-                if (el.tagName === "CANVAS" || el.tagName === "IFRAME") content += "#" + f;
+                if (el.tagName === "CANVAS" || el.tagName === "IFRAME") content += "#" + (L.canvasVersion?.(el) ?? f);
                 for (const a of animOf.get(el) || [])
                     if (a.content) content += "@" + a.a.effect.getComputedTiming().progress;
                 const v = read(el),
@@ -545,6 +628,32 @@
                 lk += e.idx + ":" + content + layout + v[18] + "|";
             }
             layoutKey.push(lk === layoutKey[f - 1] ? layoutKey[f - 1] : lk);
+        };
+        for (let f = 0; f < N; f++) readFrame(f);
+        shutter = o.sharp ? null : readShutter();
+        if (shutter) {
+            const still = (f) =>
+                [f - 1, f + 1].every(
+                    (g) =>
+                        g < 0 ||
+                        g >= N ||
+                        (layoutKey[g] === layoutKey[f] &&
+                            candList.every((el) => info.get(el).fr[g].v === info.get(el).fr[f].v)),
+                );
+            const at = new Map();
+            for (let f = 0; f < N; f++) {
+                if (still(f)) continue;
+                poses[f] = shutter.points.map((p) => {
+                    const time = Math.max(0, f + p);
+                    if (Number.isInteger(time) || L.tape) return Math.min(N - 1, Math.round(time));
+                    if (!at.has(time)) {
+                        at.set(time, N + moments.length);
+                        moments.push(time);
+                    }
+                    return at.get(time);
+                });
+            }
+            for (let i = 0; i < moments.length; i++) readFrame(N + i);
         }
         const htmlKey = htmlTouched ? layoutKey : null;
         // elements whose values really vary become nodes
@@ -1320,18 +1429,55 @@
             if (parseFloat(c[`border${s}Width`]) || parseFloat(c[`padding${s}`])) return null;
         if (["TopLeft", "TopRight", "BottomRight", "BottomLeft"].some((k) => parseFloat(c[`border${k}Radius`])))
             return null;
-        const clip = c.overflowX === "visible" ? [-1e5, -1e5, 1e5, 1e5] : [r.left, r.top, r.right, r.bottom];
-        const go = (parent) => {
+        // <g clip-path="url(#id)"> with one upright rectangle inside, which Lottie puts around everything
+        const clipped = (g, value, clip) => {
+            const id = /^url\("?#([^")]+)"?\)$/.exec(value)?.[1],
+                shape = id && document.getElementById(id),
+                rect = shape?.firstElementChild,
+                m = g.getScreenCTM();
+            if (shape?.tagName !== "clipPath" || shape.children.length !== 1 || rect?.tagName !== "rect" || !m)
+                return null;
+            if (m.b || m.c || shape.clipPathUnits.baseVal !== 1 || css(shape).transform !== "none") return null;
+            const s = css(rect),
+                [x, y, w, h] = [s.x, s.y, s.width, s.height].map(px);
+            if (s.transform !== "none" || parseFloat(s.rx) || parseFloat(s.ry) || isNaN(x + y + w + h)) return null;
+            const box = [m.a * x + m.e, m.d * y + m.f, m.a * (x + w) + m.e, m.d * (y + h) + m.f];
+            return clip.map((v, i) => (i < 2 ? Math.max(v, box[i]) : Math.min(v, box[i])));
+        };
+        const apart = (els) => {
+            const all = els.map((k) => k.getBoundingClientRect());
+            return all.every((a, i) =>
+                all
+                    .slice(i + 1)
+                    .every(
+                        (b) =>
+                            a.right + 2 < b.left ||
+                            b.right + 2 < a.left ||
+                            a.bottom + 2 < b.top ||
+                            b.bottom + 2 < a.top,
+                    ),
+            );
+        };
+        const go = (parent, clip, alpha) => {
             for (const k of parent.children) {
                 if (/^(title|desc|metadata|style|defs|script)$/.test(k.tagName)) continue;
                 const s = css(k),
-                    o = +s.opacity;
+                    o = +s.opacity * alpha;
                 if (s.display === "none" || o === 0) continue;
-                if (!plainEffects(s)) return false;
                 if (k.tagName === "g") {
-                    if (o !== 1 || !go(k)) return false;
+                    const inside = s.clipPath === "none" ? clip : clipped(k, s.clipPath, clip);
+                    if (!inside || s.filter !== "none" || s.maskImage !== "none" || s.mixBlendMode !== "normal")
+                        return false;
+                    if (k.getAttribute("mask")) return false;
+                    // A group fades as one picture, which is the same as fading its shapes when they do not overlap.
+                    if (s.opacity !== "1") {
+                        const shapes = [...k.querySelectorAll("*")].filter((q) => q instanceof SVGGeometryElement);
+                        if (shapes.length > 1 && !apart(shapes)) return false;
+                    }
+                    if (!go(k, inside, o)) return false;
                     continue;
                 }
+                if (!plainEffects(s)) return false;
                 if (s.visibility !== "visible") continue;
                 const d = k instanceof SVGGeometryElement ? pathOf(k, s) : null,
                     m = k.getScreenCTM();
@@ -1386,7 +1532,8 @@
             }
             return true;
         };
-        return go(svg) ? out : null;
+        const box = c.overflowX === "visible" ? [-1e5, -1e5, 1e5, 1e5] : [r.left, r.top, r.right, r.bottom];
+        return go(svg, box, 1) ? out : null;
     };
     const describe = (s) => {
         const out = [];
@@ -1429,7 +1576,7 @@
             bad = new Array(N).fill(null),
             de = document.documentElement;
         const flag = (f, why) => {
-            if (!bad[f]) bad[f] = why;
+            if (f < N && !bad[f]) bad[f] = why;
         };
         const needRect = new Set(nodesList);
         const eachT = (g, fn) => {
@@ -1550,6 +1697,7 @@
             els[0].fr?.some((x) => x.content !== els[0].fr[0].content)
         )
             for (let f = 0; f < N; f++) flag(f, "the page background changes");
+        if (L.restyled) for (let f = 0; f < N; f++) flag(f, "a script changes the page's style rules");
         if (S.bodyBad) for (let f = 0; f < N; f++) flag(f, "effects on <body>");
         L.bg = bodyBg || "0 0 0";
         let needSeek = new Set(layoutKey).size > 1;
@@ -1558,7 +1706,7 @@
             applyVisibility(frameTime(0));
         }
 
-        for (let f = 0; f < N; f++) {
+        for (let f = 0; f < N + moments.length; f++) {
             const t = frameTime(f);
             let sought = !needSeek;
             const go = () => {
@@ -1630,6 +1778,15 @@
                 return true;
             };
             const recs = [];
+            if (f >= N) {
+                for (const s of slices)
+                    recs.push({
+                        m: s.owner ? Hm.get(s.owner).m : I3,
+                        off: s.kind === "picture" ? g.r.get(s.members[0]) : null,
+                    });
+                frames.push({ recs, Hm, g });
+                continue;
+            }
             for (const s of slices) {
                 const m = s.owner ? Hm.get(s.owner).m : I3,
                     vis = visOf(s);
@@ -1671,8 +1828,9 @@
                         c,
                         vis: vis && !!c.b,
                         off: a,
+                        own: m,
                     });
-                } else recs.push({ m, vis });
+                } else recs.push({ m, vis, own: m });
             }
             frames.push({ recs, Hm, g });
         }
@@ -1760,7 +1918,7 @@
         if (L.bgPic) pics.push({ id: 0, bg: true, c: { f: 0 }, R: I3, rk: M(I3), B: [0, 0, W, H] });
         for (const s of slices)
             if (s.kind === "picture") {
-                const st = frames.map((x) => x.recs[s.id]);
+                const st = frames.slice(0, N).map((x) => x.recs[s.id]);
                 st.forEach((r, f) => {
                     if (
                         r.vis &&
@@ -1847,15 +2005,18 @@
         // the scene, one text block per frame
         const lines = [],
             sigs = [],
+            blurred = [],
             fmt = (a) => a.map((x) => (typeof x === "number" ? r6(x) : x)).join(" ");
         for (let f = 0; f < N; f++) {
-            const { recs, Hm, g } = frames[f],
-                out = [];
-            let sig = "";
-            const clipOf = (c) => {
-                const r = g.r.get(c),
+            const { recs, Hm, g } = frames[f];
+            let out = [],
+                sig = "";
+            // A view says where everything is. This one is the frame itself; between() makes others.
+            const now = { at: (e) => Hm.get(e).m, rect: (e) => g.r.get(e), place: (s) => recs[s.id].m };
+            const clipOf = (view, c) => {
+                const r = view.rect(c),
                     v = val(c, f),
-                    m = c.owner ? Hm.get(c.owner).m : I3,
+                    m = c.owner ? view.at(c.owner) : I3,
                     x = r[0] + r[4],
                     y = r[1] + r[5],
                     w = Math.max(0, r[2] - r[4] - r[6]),
@@ -1866,16 +2027,30 @@
                     if (q.every((z) => !z) && x <= 0 && y <= 0 && x + w >= W && y + h >= H) return null;
                 return "C r " + M(m) + " " + fmt([x, y, w, h, ...bw]);
             };
-            const walk = (g0, alpha, clips) => {
+            const walk = (g0, alpha, clips, view) => {
                 for (const k of g0.kids) {
-                    const cl = [...clips, ...k.clips.map(clipOf).filter(Boolean)];
+                    if (view === soft) {
+                        const views = shots(k, f, frames);
+                        if (views) {
+                            const from = out.length;
+                            for (const v of views) {
+                                const before = out.length;
+                                walk({ kids: [k] }, alpha, clips, v);
+                                if (out.length === before) break; // nothing of it shows
+                                out.push("E");
+                            }
+                            if (out.length > from) out.splice(from, 0, `A ${views.length}`);
+                            continue;
+                        }
+                    }
+                    const cl = [...clips, ...k.clips.map((c) => clipOf(view, c)).filter(Boolean)];
                     if (k.group) {
                         const e = k.e,
                             v = val(e, f),
                             a = +v[4],
-                            H3 = Hm.get(e),
-                            r = g.r.get(e);
-                        if (a <= 0 || H3.hidden) continue;
+                            H3 = { m: view.at(e) },
+                            r = view.rect(e);
+                        if (a <= 0 || Hm.get(e).hidden) continue;
                         {
                             const ti = S.tm.get(e.el);
                             if (ti && !ti.video && !shown(ti, frameTime(f))) continue;
@@ -1923,7 +2098,8 @@
                             flag(f, "filter on a layer in perspective");
                         let mk = "-";
                         if (mask) {
-                            const key = "matte" + e.idx + mask + r.slice(0, 4).join();
+                            const r = g.r.get(e), // the picture is the same for every view
+                                key = "matte" + e.idx + mask + r.slice(0, 4).join();
                             let c = (S.matteC ||= new Map()).get(key);
                             if (!c)
                                 S.matteC.set(
@@ -1941,7 +2117,7 @@
                                         rasters: new Map(),
                                     }),
                                 );
-                            let q = Math.max(0.05, Math.min(2, axisScale(H3.m, r[0], r[1])));
+                            let q = Math.max(0.05, Math.min(2, axisScale(Hm.get(e).m, r[0], r[1])));
                             if (Math.abs(q - 1) < 0.02) q = 1;
                             const p = getPic(null, c, [q, 0, 0, 0, q, 0, 0, 0, 1], f, e);
                             p.use = p.use || f;
@@ -1965,14 +2141,14 @@
                             !e.iso &&
                             (a === 1 || (leaves.length === 1 && !leaves[0].group))
                         ) {
-                            walk(k, alpha * a, [...cl, ...extra]);
+                            walk(k, alpha * a, [...cl, ...extra], view);
                             continue;
                         }
                         sig += "G" + e.idx + (blend === "normal" ? "" : blend) + "(";
                         out.push(
                             `G ${r6(a * alpha)} ${blend} ${conv(fl)} ${cl.length + extra.length} ${[...cl, ...extra].join(" ")} ${mk}`,
                         );
-                        walk(k, 1, []);
+                        walk(k, 1, [], view);
                         out.push("E");
                         sig += ")";
                         continue;
@@ -1983,51 +2159,179 @@
                     for (let q = k.owner; q; q = q.parent) if (q.p3 && q.p3.has(f)) flag(f, "3D inside preserve-3d");
                     sig += k.kind[0] + k.id + (affine(r.m) ? "" : "3") + ",";
                     if (k.kind === "picture") {
-                        const p = getPic(k, r.c, r.R, f);
-                        if (!affine(r.m))
+                        const p = getPic(k, r.c, r.R, f),
+                            m = view.place(k);
+                        if (!affine(m))
                             for (const [x, y] of [
                                 [r.c.b[0], r.c.b[1]],
                                 [r.c.b[2], r.c.b[1]],
                                 [r.c.b[0], r.c.b[3]],
                                 [r.c.b[2], r.c.b[3]],
                             ])
-                                if (pt(r.m, x, y)[2] < 0.05) flag(f, "layer passes the camera");
-                        out.push(`P ${p.id} ${r6(alpha)} ${M(mul(r.m, p.inv))} ${tail}`);
+                                if (pt(m, x, y)[2] < 0.05) flag(f, "layer passes the camera");
+                        out.push(`P ${p.id} ${r6(alpha)} ${M(mul(m, p.inv))} ${tail}`);
                         (k.used ||= new Set()).add(p.id);
                         (p.frames ||= new Set()).add(f);
                     } else if (k.kind === "box") {
                         const e = k.owner,
                             v = val(e, f),
-                            q = g.r.get(e),
+                            q = view.rect(e),
                             c = v[19].match(/[\d.]+/g).map(Number),
                             al = alpha * (c[3] ?? 1);
                         if (al <= 0 || q[2] <= 0 || q[3] <= 0) continue;
                         const rr = radii(v, 20, q[2], q[3]);
                         out.push(
-                            `B ${c.slice(0, 3).join(" ")} ${r6(al)} ${M(r.m)} ${fmt([...q.slice(0, 4), ...rr])} ${tail}`,
+                            `B ${c.slice(0, 3).join(" ")} ${r6(al)} ${M(view.place(k))} ${fmt([...q.slice(0, 4), ...rr])} ${tail}`,
                         );
-                    } else footage(k, r, f, g, alpha, cl, out, flag, videoMeta);
+                    } else footage(k, view.place(k), f, view.rect(k.owner), alpha, cl, out, flag, videoMeta);
                 }
             };
-            if (trees[S.treeAt[f]]) walk(trees[S.treeAt[f]], 1, []);
-            if (L.bgPic) out.unshift(`P 0 1 ${M(I3)} 0`);
-            lines.push(out.join("\n"));
+            const draw = (view) => {
+                out = [];
+                sig = "";
+                if (trees[S.treeAt[f]]) walk(trees[S.treeAt[f]], 1, [], view);
+                if (L.bgPic) out.unshift(`P 0 1 ${M(I3)} 0`);
+                return out.join("\n");
+            };
+            const soft = { ...now };
+            lines.push(draw(now));
             sigs.push("bg," + sig);
+            const lines2 = poses[f] ? draw(soft) : null;
+            blurred.push(lines2 === lines[f] ? null : lines2);
         }
         L.pics = pics;
         L.lines = lines;
+        L.blurred = blurred;
         L.sigs = sigs;
         return true;
+    }
+    /**
+     * The views of a layer or group while the shutter is open, or null when it does not move enough to blur.
+     * Between the moments that were looked at, places are worked out. A jump, such as a cut, stays a jump.
+     */
+    const SLOW = 2, // pixels for each frame; HyperFrames leaves slower things sharp too
+        STEP = 1.5; // pixels between two samples; wider ones show thin lines as a comb
+    const calm = new Map();
+    function shots(k, f, frames) {
+        const e = k.group ? k.e : k.owner,
+            pose = poses[f];
+        if (!e) return null;
+        if (!calm.has(e.el)) calm.set(e.el, !!e.el.closest('[data-motion-blur="off"]'));
+        if (calm.get(e.el)) return null;
+        const recs = frames[f].recs,
+            leaves = [];
+        const collect = (q) => (q.group ? q.kids.forEach(collect) : recs[q.id].vis && leaves.push(q));
+        collect(k);
+        if (!leaves.length) return null;
+        const unit = (m) => (m[8] === 1 ? m : m.map((x) => x / m[8]));
+        const place = (s, i) => {
+            const own = frames[i].recs[s.id],
+                m = own.own ?? own.m;
+            if (s.kind !== "picture") return m;
+            const { at } = recs[s.id].c; // the picture of this frame, moved to where the layer is at that moment
+            return mul(m, [1, 0, own.off[0] - at[0], 0, 1, own.off[1] - at[1], 0, 0, 1]);
+        };
+        const rect = (e, i) => frames[i].g.r.get(e);
+        const corners = (s, i) => {
+            const b = s.kind === "picture" ? recs[s.id].c.b : rect(s.owner, i),
+                [x0, y0, x1, y1] = s.kind === "picture" ? b : [b[0], b[1], b[0] + b[2], b[1] + b[3]],
+                m = place(s, i);
+            return [pt(m, x0, y0), pt(m, x1, y0), pt(m, x0, y1), pt(m, x1, y1)];
+        };
+        const far = (i, j) => {
+            let most = 0;
+            for (const s of leaves) {
+                const a = corners(s, i),
+                    b = corners(s, j);
+                for (let c = 0; c < 4; c++) most = Math.max(most, Math.hypot(a[c][0] - b[c][0], a[c][1] - b[c][1]));
+            }
+            return most;
+        };
+        // A group blurs as one when it moves itself. Otherwise each thing in it is looked at on its own.
+        if (k.group) {
+            const own = pose.map((i) => frames[i].Hm.get(e).m),
+                r = pose.map((i) => rect(e, i));
+            const stays =
+                own.every((m) => m.every((x, i) => Math.abs(x - own[0][i]) < 1e-9)) &&
+                r.every((q) => Math.abs(q[0] - r[0][0]) + Math.abs(q[1] - r[0][1]) < 1e-9);
+            if (stays) return null;
+        }
+        const { points, from, to } = shutter,
+            n = points.length,
+            step = pose.slice(1).map((i, j) => far(pose[j], i)),
+            speed = step.map((d, j) => d / (points[j + 1] - points[j])),
+            share = step.map((_, j) => Math.max(0, Math.min(to, points[j + 1]) - Math.max(from, points[j])));
+        const path = speed.reduce((sum, v, j) => sum + v * share[j], 0);
+        if (path / (to - from) < SLOW) return null;
+        const next = (g, end) => {
+            // the speed just outside this frame's moments, or none at the ends of the film
+            const other = poses[g];
+            if (!other) return g < 0 || g >= N ? null : 0;
+            if (L.tape) return null;
+            const gap = Math.abs(1 - (points[n - 1] - points[0]));
+            const inside = end
+                ? far(other[0], other[1]) / (points[1] - points[0])
+                : far(other[n - 2], other[n - 1]) / (points[n - 1] - points[n - 2]);
+            const between = gap > 0.05 ? (end ? far(pose[n - 1], other[0]) : far(other[n - 1], pose[0])) / gap : 0;
+            return Math.max(inside, between);
+        };
+        const around = [next(f - 1, false), ...speed, next(f + 1, true)];
+        const jump = step.map((d, j) => {
+            const sides = [around[j], around[j + 2]].filter((v) => v !== null);
+            return d > 4 && sides.length > 0 && speed[j] > 4 * Math.max(...sides, 0.5);
+        });
+        const smooth = !jump.some(Boolean) && Math.max(...speed) < 3 * Math.min(...speed);
+        const weights = (s) => {
+            let j = 0;
+            while (j < n - 2 && s > points[j + 1]) j++;
+            const w = Array(n).fill(0),
+                x = Math.min(1, Math.max(0, (s - points[j]) / (points[j + 1] - points[j])));
+            if (smooth && n > 2) {
+                // a parabola through the three nearest moments
+                const c = Math.min(n - 2, Math.max(1, x > 0.5 ? j + 1 : j)),
+                    [a, b, d] = [points[c - 1], points[c], points[c + 1]];
+                w[c - 1] = ((s - b) * (s - d)) / ((a - b) * (a - d));
+                w[c] = ((s - a) * (s - d)) / ((b - a) * (b - d));
+                w[c + 1] = ((s - a) * (s - b)) / ((d - a) * (d - b));
+            } else if (jump[j]) w[x < 0.5 ? j : j + 1] = 1;
+            else {
+                w[j] = 1 - x;
+                w[j + 1] = x;
+            }
+            return w;
+        };
+        // A layer that only shifts is drawn once and then copied, so there more samples cost next to nothing.
+        const shifts = leaves.every((q) => {
+            const [a, ...others] = pose.map((i) => unit(place(q, i)));
+            return others.every((m) => [0, 1, 3, 4, 6, 7].every((c) => Math.abs(m[c] - a[c]) < 1e-6));
+        });
+        const samples =
+            shutter.samples ?? Math.min(shifts ? 250 : 128, Math.max(5, Math.ceil(path / (shifts ? 1 : STEP))));
+        return Array.from({ length: samples }, (_, i) => {
+            const w = weights(from + ((to - from) * (i + 0.5)) / samples);
+            const mix = (get) => {
+                const all = pose.map(get);
+                return all[0].map((x, c) =>
+                    all.every((q) => Math.abs(q[c] - x) < 1e-9)
+                        ? x // exactly, so a clip that covers the frame still does
+                        : w.reduce((sum, v, j) => sum + (v ? v * all[j][c] : 0), 0),
+                );
+            };
+            return {
+                at: (e) => mix((i) => unit(frames[i].Hm.get(e).m)),
+                rect: (e) => mix((i) => rect(e, i)),
+                place: (s) => mix((i) => unit(place(s, i))),
+            };
+        });
     }
     // media time on the film's frame grid; past the end the last grid frame is held
     const srcTime = (mt, ms, x) => {
         const last = mt && mt.duration > ms ? Math.max(0, Math.round((mt.duration - ms) * fps) - 1) : 1e9;
         return ms + Math.min(last, Math.floor((x + 1e-5) * fps)) / fps;
     };
-    function footage(k, r, f, g, alpha, cl, out, flag, meta) {
+    function footage(k, m, f, q, alpha, cl, out, flag, meta) {
         const e = k.owner,
             v = L.S.val(e, f),
-            q = g.r.get(e),
             c = css(e.el),
             mt = meta[k.video];
         if (!mt || mt.unsupported) {
@@ -2067,7 +2371,7 @@
                     .slice(0, 3)
                     .join(
                         " ",
-                    )} ${r6(alpha)} ${M(r.m)} ${[...q.slice(0, 4), ...rr].map(r6).join(" ")} ${cl.length} ${cl.join(" ")}`,
+                    )} ${r6(alpha)} ${M(m)} ${[...q.slice(0, 4), ...rr].map(r6).join(" ")} ${cl.length} ${cl.join(" ")}`,
             );
             if (alpha < 1) flag(f, "border on fading footage");
         }
@@ -2103,7 +2407,7 @@
         } // Chrome snaps pictures to whole pixels
         const inner = [q[4], q[5], q[6], q[5], q[6], q[7], q[4], q[7]].map((b, i) => r6(Math.max(0, rr[i] - b)));
         out.push(
-            `V ${k.video} ${+src.toFixed(5)} ${r6(alpha)} ${M(r.m)} ${[dx, dy, dw, dh].map(r6).join(" ")} ${cl.length + 1} C r ${M(r.m)} ${[x, y, w, h].map(r6).join(" ")} ${inner.join(" ")} ${cl.join(" ")}`,
+            `V ${k.video} ${+src.toFixed(5)} ${r6(alpha)} ${M(m)} ${[dx, dy, dw, dh].map(r6).join(" ")} ${cl.length + 1} C r ${M(m)} ${[x, y, w, h].map(r6).join(" ")} ${inner.join(" ")} ${cl.join(" ")}`,
         );
         (L.vidUse ||= new Set()).add(k.video);
     }
@@ -2261,6 +2565,7 @@
             applyVisibility(frameTime(b.f));
             lastSeek = b.f;
         }
+        await L.paint?.();
         for (const id of b.pics) {
             const p = L.pics[id];
             if (p.bg) {
@@ -2327,6 +2632,7 @@
         L.seek(t);
         applyVisibility(t);
         lastSeek = f;
+        await L.paint?.();
         const wait = [];
         document.querySelectorAll("video").forEach((v, i) => {
             let img = v.nextElementSibling;
@@ -2362,7 +2668,7 @@
             }
         });
         await Promise.all(wait);
-        await new Promise((r) => requestAnimationFrame(() => r()));
+        await new Promise((r) => window.__clock.frame(() => r()));
     };
     L.unwhole = () => document.querySelectorAll("img.lyr--vf").forEach((i) => i.remove());
     L.videosAt = (f) => {
@@ -2386,6 +2692,7 @@
     };
     L.scene = () => ({
         lines: L.lines,
+        blurred: L.blurred, // the same frames with motion blur; null where it changes nothing
         sigs: L.sigs,
         bad: L.R.bad,
         bg: L.bg,
