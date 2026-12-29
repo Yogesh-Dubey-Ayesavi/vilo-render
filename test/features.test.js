@@ -249,3 +249,33 @@ test("3D and WebGPU pages draw each frame in their hf-seek listener", async () =
         near(at(160, 170), light, 6, `WebGPU at frame ${f}`);
     }
 });
+
+test("scripts that change shadow roots or scroll are recorded like the rest of the page", async () => {
+    const dir = page(
+        "shadow-scroll",
+        `<x-a id="a" style="top:0;left:0;width:320px;height:40px"></x-a>
+        <div id="list" style="top:60px;left:0;width:320px;height:40px;overflow:hidden">
+            <b style="display:block;height:100px"></b><b style="display:block;width:20px;height:40px;background:#fff"></b><b style="display:block;height:400px"></b>
+        </div>
+        <script>
+            // a closed shadow root, moved by the clock, and a box that the clock scrolls into view
+            const root = document.getElementById("a").attachShadow({ mode: "closed" });
+            root.innerHTML = '<i style="position:absolute;top:10px;width:20px;height:20px;background:#fff"></i>';
+            const box = root.querySelector("i"), list = document.getElementById("list"), began = performance.now();
+            requestAnimationFrame(function step(now) {
+                const t = (now - began) / 1000;
+                box.style.left = t * 200 + "px";
+                list.scrollTop = Math.min(100, t * 200);
+                requestAnimationFrame(step);
+            });
+        </script>`,
+    );
+    const output = join(work, "shadow-scroll.mp4"),
+        report = await render({ dir, output, quality });
+    assert.equal(report.renderer, "vilo-render", report.warnings.join("; "));
+    const at = picture(output, 15);
+    near(edge(at, 20), 100, 2, "moved inside a closed shadow root");
+    near(at(10, 80), 255, 3, "scrolled into view");
+    near(at(10, 62), 255, 3, "scrolled into view, at the top");
+    near(picture(output, 3)(10, 80), 0, 3, "not yet scrolled into view");
+});

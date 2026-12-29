@@ -34,13 +34,15 @@
         return v ? [v, s.getPropertyPriority(p)].join("\n") : "";
     };
     const read = ({ el, kind, name }) =>
-        kind === "style"
-            ? inline(el.style, name)
-            : kind === "attr"
-              ? el.getAttribute(name)
-              : kind === "data"
-                ? el.data
-                : [...el.childNodes];
+        kind === "scroll"
+            ? `${el.scrollLeft},${el.scrollTop}`
+            : kind === "style"
+              ? inline(el.style, name)
+              : kind === "attr"
+                ? el.getAttribute(name)
+                : kind === "data"
+                  ? el.data
+                  : [...el.childNodes];
 
     /** What the scripts changed since the last look. The values are read when the frame is complete. */
     const notice = (records, f) => {
@@ -153,14 +155,18 @@
             observer = new MutationObserver((records) => seen.push(...records)),
             changes = () => [...seen.splice(0), ...observer.takeRecords()],
             ticks = Math.max(1, Math.round(60 / fps)); // a screen shows about 60 frames a second, and scripts expect that
-        observer.observe(document.documentElement, {
+        const watch = {
             attributes: true,
             attributeOldValue: true,
             characterData: true,
             characterDataOldValue: true,
             childList: true,
             subtree: true,
-        });
+        };
+        observer.observe(document.documentElement, watch);
+        // inside shadow roots too, those there now and those that scripts make while they run
+        for (const r of C.shadows.values()) observer.observe(r, watch);
+        C.onShadow = (r) => observer.observe(r, watch);
         L.seek(0);
         for (const a of document.getAnimations()) base.add(a);
         changes();
@@ -181,12 +187,15 @@
             }
             after();
             if (f >= 0) {
+                // scroll positions, from the first frame in which a script scrolled
+                for (const el of C.scrolled) if (!tracks.has(`${idOf(el)} scroll `)) track(el, "scroll", "", "0,0", f);
                 for (const t of tracks.values()) if (t.kind !== "over") t.values[f] = read(t);
                 sampled(f);
             }
             await Promise.all(waiting);
         }
         observer.disconnect();
+        C.onShadow = null;
         C.stop();
         for (const a of live.keys()) a.cancel();
         // A canvas with 3D contents cannot be painted on, so a plain one takes its place.
@@ -235,7 +244,11 @@
             return;
         }
         if (same(read(t), v)) return;
-        if (kind === "data") el.data = v;
+        if (kind === "scroll") {
+            const [x, y] = v.split(",").map(Number);
+            el.scrollLeft = x;
+            el.scrollTop = y;
+        } else if (kind === "data") el.data = v;
         else if (kind === "kids") el.replaceChildren(...v);
         else if (kind === "style") {
             const [was, priority] = v.split("\n");

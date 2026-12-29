@@ -154,7 +154,7 @@ test("every feature the engine lacks is noticed", () => {
         "<script>window.__hyperframes.seek(1)</script>",
         `<audio data-automation='{"version":1,"lanes":[{"target":"speed","points":[{"t":0,"v":1}]}]}'>`,
         "<script>new DotLottieWorker({})</script>",
-        "<script>requestAnimationFrame(() => list.scrollTo(0, 9))</script>",
+        "<script>requestAnimationFrame(() => new Worker('w.js'))</script>",
     ])
         assert.ok(seen(html), html);
     for (const html of [
@@ -170,6 +170,8 @@ test("every feature the engine lacks is noticed", () => {
         '<html data-composition-variables="[]">',
         "<script>window.__hyperframes.getVariables()</script>",
         '<div data-composition-id="main" data-requires-webgpu>',
+        "<script>requestAnimationFrame(() => list.scrollTo(0, 9))</script>",
+        "<script>requestAnimationFrame(() => el.attachShadow({ mode: 'open' }))</script>",
         "<script>window.__hf = window.__hf || {}; window.__hf.buildReady = p; addEventListener('hf-seek', draw)</script>",
     ])
         assert.equal(seen(html), 0, html);
