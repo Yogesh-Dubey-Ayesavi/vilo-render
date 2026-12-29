@@ -116,10 +116,10 @@ test("a page part that is missing stops the render", async () => {
 });
 
 test("what the engine cannot do goes to HyperFrames, with the same options, or is refused", async () => {
-    const dir = page("variables", '<b data-var-text="title"></b>'),
+    const dir = page("animated-image", '<img src="a.gif">'),
         output = join(work, "handed.mp4"),
         bin = join(dir, "node_modules/.bin");
-    await assert.rejects(render({ dir, output, fallback: false }), /page variables/);
+    await assert.rejects(render({ dir, output, fallback: false }), /animated images/);
     mkdirSync(bin, { recursive: true });
     writeFileSync(join(bin, "hyperframes"), '#!/bin/sh\nprintf "%s\\n" "$@" > "$(dirname "$0")/words"\n', {
         mode: 0o755,
@@ -127,12 +127,12 @@ test("what the engine cannot do goes to HyperFrames, with the same options, or i
     const words = () => readFileSync(join(bin, "words"), "utf8").trim().split("\n");
     const byPage = await render({ dir, output, fps: 60, quality: "high" });
     assert.equal(byPage.renderer, "hyperframes");
-    assert.match(byPage.warnings[0], /page variables/);
+    assert.match(byPage.warnings[0], /animated images/);
     assert.deepEqual(words().slice(0, 1), ["render"]);
     for (const w of ["--fps=60", "--quality=high", `--output=${output}`])
         assert.ok(words().includes(w), words().join(" "));
     const byOption = await render({
-        dir: page("variables", ""),
+        dir: page("animated-image", ""),
         output: join(work, "x.gif"),
         format: "gif",
         gifLoop: 2,
@@ -147,12 +147,11 @@ test("every feature the engine lacks is noticed", () => {
         "<audio data-automation='{}'>",
         "<div data-hidden>",
         '<div data-lottie-src="a.json">',
-        '<html data-composition-variables="[]">',
         '<div data-start="intro + 0.5">',
         '<div data-start="0" data-playback-rate="1:2">',
         '<img src="a.gif">',
         '<video src="https://example.com/a.mp4">',
-        "<script>window.__hyperframes.getVariables()</script>",
+        "<script>window.__hyperframes.seek(1)</script>",
         `<audio data-automation='{"version":1,"lanes":[{"target":"speed","points":[{"t":0,"v":1}]}]}'>`,
         "<script>new DotLottieWorker({})</script>",
         "<script>requestAnimationFrame(() => list.scrollTo(0, 9))</script>",
@@ -168,6 +167,10 @@ test("every feature the engine lacks is noticed", () => {
         `<audio data-automation='{"version":1,"lanes":[{"target":"fx.a.gain","points":[{"t":0,"v":1,"curve":0.5}]}]}'>`,
         "<script>requestAnimationFrame(draw)</script>",
         "<script>lottie.loadAnimation({})</script>",
+        '<html data-composition-variables="[]">',
+        "<script>window.__hyperframes.getVariables()</script>",
+        '<div data-composition-id="main" data-requires-webgpu>',
+        "<script>window.__hf = window.__hf || {}; window.__hf.buildReady = p; addEventListener('hf-seek', draw)</script>",
     ])
         assert.equal(seen(html), 0, html);
 });

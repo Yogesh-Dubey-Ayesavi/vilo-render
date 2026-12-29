@@ -1,7 +1,7 @@
 // Lottie, scripts on the clock, motion blur and sound effects. What each page should show is worked out here, because
 // Chrome alone cannot say: its own screenshots have no motion blur, and a script does not wait for them.
 import assert from "node:assert/strict";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -171,4 +171,81 @@ test("effect chains and automation change the sound", async () => {
     near(grouped, low - 6, 1.5, "a group at half volume with the same filter");
     near(all, low, 1.5, "the same filter on everything");
     near(rising, plain - 9.5, 1, "a curved volume lane"); // the mean of t^8 is 1/9
+});
+
+test("page variables come from their defaults, --variables and the scenes' hosts", async () => {
+    const dir = page(
+        "variables",
+        `<b style="top:20px;left:0;height:20px;width:var(--wide);background:#fff"></b>
+        <b id="script" style="top:60px;left:0;height:20px;background:#fff"></b>
+        <b data-var-text="label" style="top:100px;left:0;font:20px/20px Arial;color:#fff">x</b>
+        <div data-composition-id="part" data-composition-src="part.html" data-start="0" data-duration="1"
+            data-variable-values='{"inner":"240px"}' style="top:140px;left:0;width:320px;height:40px"></div>
+        <script>document.getElementById("script").style.width = window.__hyperframes.getVariables().size * 10 + "px";</script>`,
+    );
+    const html = join(dir, "index.html");
+    writeFileSync(
+        html,
+        readFileSync(html, "utf8").replace(
+            "<html>",
+            `<html data-composition-variables='[{"id":"wide","type":"string","default":"100px"},{"id":"size","type":"number","default":5},{"id":"label","type":"string","default":"l"}]'>`,
+        ),
+    );
+    writeFileSync(
+        join(dir, "part.html"),
+        `<html data-composition-variables='[{"id":"inner","type":"string","default":"40px"}]'><body><div data-composition-id="part" data-width="320" data-height="40">
+        <b style="position:absolute;left:0;top:0;height:20px;width:var(--inner);background:#fff"></b></div></body></html>`,
+    );
+    const output = join(work, "variables.mp4"),
+        report = await render({ dir, output, quality, variables: { wide: "200px", label: "a longer label" } });
+    assert.equal(report.renderer, "vilo-render", report.warnings.join("; "));
+    const at = picture(output, 0),
+        end = (y) => [...Array(W).keys()].findLastIndex((x) => at(x, y) > 127); // where the white part of a row ends
+    near(end(30), 199, 1, "--variables");
+    near(end(70), 49, 1, "getVariables() and a default");
+    near(end(150), 239, 1, "the host's value for its scene");
+    assert.ok(end(110) > 60, "data-var-text");
+    await assert.rejects(
+        render({ dir, output, quality, variables: { nothing: 1 }, strictVariables: true }),
+        /"nothing", which is not a declared variable/,
+    );
+});
+
+test("3D and WebGPU pages draw each frame in their hf-seek listener", async () => {
+    // The light of each canvas is the frame's time, so a frame drawn at the wrong time shows.
+    const dir = page(
+        "seek",
+        `<canvas id="gl" width="320" height="100" style="top:0;left:0"></canvas>
+        <canvas id="gpu" width="320" height="100" style="top:120px;left:0"></canvas>
+        <script>
+            const gl = document.getElementById("gl").getContext("webgl");
+            let draw = null;
+            window.__hf = window.__hf || {};
+            window.__hf.buildReady = navigator.gpu.requestAdapter().then((a) => a.requestDevice()).then((device) => {
+                const ctx = document.getElementById("gpu").getContext("webgpu");
+                ctx.configure({ device, format: navigator.gpu.getPreferredCanvasFormat() });
+                draw = (t) => {
+                    const e = device.createCommandEncoder();
+                    e.beginRenderPass({ colorAttachments: [{ view: ctx.getCurrentTexture().createView(), loadOp: "clear", storeOp: "store", clearValue: { r: t, g: t, b: t, a: 1 } }] }).end();
+                    device.queue.submit([e.finish()]);
+                    return device.queue.onSubmittedWorkDone();
+                };
+            });
+            addEventListener("hf-seek", (e) => {
+                const t = e.detail.time;
+                gl.clearColor(t, t, t, 1);
+                gl.clear(gl.COLOR_BUFFER_BIT);
+                e.detail.waitUntil(draw(t));
+            });
+        </script>`,
+    );
+    const output = join(work, "seek.mp4"),
+        report = await render({ dir, output, quality });
+    assert.equal(report.renderer, "vilo-render", report.warnings.join("; "));
+    for (const f of [6, 15, 27]) {
+        const at = picture(output, f),
+            light = Math.round((255 * f) / 30);
+        near(at(160, 50), light, 6, `WebGL at frame ${f}`);
+        near(at(160, 170), light, 6, `WebGPU at frame ${f}`);
+    }
 });
