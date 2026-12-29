@@ -1,3 +1,10 @@
 node_modules/
 build/
 *.tgz
+bench/suite/assets/
+bench/suite/pages/
+bench/suite/out/
+bench/suite/results.jsonl
+bench/suite/remotion/bundle/
+bench/suite/remotion/public/
+bench/suite/remotion/src/spec.json

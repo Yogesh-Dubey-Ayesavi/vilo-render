@@ -1,0 +1,14 @@
+{
+  "name": "vilo-render-bench-remotion",
+  "private": true,
+  "description": "The benchmark's videos as Remotion compositions, made from ../spec.mjs by ../gen.mjs",
+  "dependencies": {
+    "@remotion/bundler": "4.0.552",
+    "@remotion/cli": "4.0.552",
+    "@remotion/renderer": "4.0.552",
+    "gsap": "3.15.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "remotion": "4.0.552"
+  }
+}
