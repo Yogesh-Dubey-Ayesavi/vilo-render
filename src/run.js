@@ -1,9 +1,9 @@
 import { spawn } from "node:child_process";
 
 /** Runs a program and returns its stdout. Rejects with the end of its stderr when it fails. */
-export function run(command, args, { timeout, signal, onLine } = {}) {
+export function run(command, args, { timeout, signal, onLine, cwd } = {}) {
     return new Promise((done, fail) => {
-        const child = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"], timeout, signal });
+        const child = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"], timeout, signal, cwd });
         const out = [];
         let err = "";
         const lines = (b) => {
@@ -17,7 +17,7 @@ export function run(command, args, { timeout, signal, onLine } = {}) {
             err = (err + b).slice(-4000);
             lines(b);
         });
-        const name = command.split("/").pop();
+        const name = command.split(/[\\/]/).pop();
         child.on("error", (e) =>
             fail(
                 e.name === "AbortError"

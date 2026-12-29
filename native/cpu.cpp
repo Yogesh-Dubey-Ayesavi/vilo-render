@@ -27,6 +27,59 @@ extern "C" {
 #include <string>
 #include <thread>
 #include <vector>
+
+#ifdef _WIN32
+// Windows hands programs their arguments in the local code page, so names outside it are lost. The wide command line
+// is read instead and turned into UTF-8, which FFmpeg expects there too; files are opened by their wide names.
+// Declared here rather than through <windows.h>, whose macros (near, far, min, max) clash with ordinary names.
+#include <fcntl.h>
+#include <io.h>
+extern "C" {
+__declspec(dllimport) wchar_t* __stdcall GetCommandLineW();
+__declspec(dllimport) wchar_t** __stdcall CommandLineToArgvW(const wchar_t*, int*);
+__declspec(dllimport) int __stdcall WideCharToMultiByte(unsigned, unsigned long, const wchar_t*, int, char*, int,
+                                                        const char*, int*);
+__declspec(dllimport) int __stdcall MultiByteToWideChar(unsigned, unsigned long, const char*, int, wchar_t*, int);
+__declspec(dllimport) void* __stdcall LocalFree(void*);
+}
+static std::vector<std::string> utf8Arguments;
+static std::vector<char*> utf8Pointers;
+static void wideArguments(int& argc, char**& argv) {
+    int n = 0;
+    wchar_t** w = CommandLineToArgvW(GetCommandLineW(), &n);
+    if (!w)
+        return;
+    for (int i = 0; i < n; i++) {
+        int size = WideCharToMultiByte(65001, 0, w[i], -1, nullptr, 0, nullptr, nullptr);
+        std::string a(size > 0 ? size - 1 : 0, '\0');
+        if (size > 1)
+            WideCharToMultiByte(65001, 0, w[i], -1, a.data(), size, nullptr, nullptr);
+        utf8Arguments.push_back(a);
+    }
+    LocalFree(w);
+    for (auto& a : utf8Arguments)
+        utf8Pointers.push_back(a.data());
+    utf8Pointers.push_back(nullptr);
+    argc = n;
+    argv = utf8Pointers.data();
+    _setmode(_fileno(stdout), _O_BINARY);  // lines end in \n alone, as the engine reads them
+}
+static FILE* openFile(const char* name, const char* mode) {
+    auto wide = [](const char* s) {
+        int size = MultiByteToWideChar(65001, 0, s, -1, nullptr, 0);
+        std::wstring w(size > 0 ? size - 1 : 0, L'\0');
+        if (size > 1)
+            MultiByteToWideChar(65001, 0, s, -1, w.data(), size);
+        return w;
+    };
+    return _wfopen(wide(name).c_str(), wide(mode).c_str());
+}
+#else
+static void wideArguments(int&, char**&) {}
+static FILE* openFile(const char* name, const char* mode) {
+    return fopen(name, mode);
+}
+#endif
 typedef uint8_t u8;
 typedef uint16_t u16;
 typedef uint32_t u32;
@@ -510,7 +563,7 @@ static void readOps(Tok& t, vector<Op>& out, int f) {
 }
 
 static void readScene(const char* file) {
-    FILE* fp = fopen(file, "rb");
+    FILE* fp = openFile(file, "rb");
     if (!fp)
         die("cannot read scene");
     string b;
@@ -2908,7 +2961,7 @@ static AVFrame* rgbToYuv(AVFrame* f) {
 }
 
 static void writePNM(const char* p, AVFrame* f) {
-    FILE* o = fopen(p, "wb");
+    FILE* o = openFile(p, "wb");
     fprintf(o, "P6\n%d %d\n255\n", f->width, f->height);
     vector<u8> l(f->width * 3);
     for (int y = 0; y < f->height; y++) {
@@ -3140,6 +3193,7 @@ static vector<int> cutParts(int together, int keyframes) {
 #endif
 
 int main(int argc, char** argv) {
+    wideArguments(argc, argv);
     av_log_set_level(AV_LOG_ERROR);
     if (argc == 4 && string(argv[1]) == "--probe")
         return probe(argv[2], argv[3]);

@@ -10,7 +10,7 @@
 // Images are then graded once in the page; footage gets a graded copy from FFmpeg's lut3d filter, which the native
 // program reads like any other footage.
 import { existsSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { run } from "./run.js";
 
 export const N = 33; // nodes on each side of the table, as in most .cube files
@@ -215,12 +215,13 @@ export async function gradeFootage(meta, cube, out, signal) {
         [
             ...["-v", "error", "-y", "-i", meta.file, "-map", "0:v:0", "-an"],
             "-vf",
-            `scale=in_color_matrix=${matrix}:flags=accurate_rnd,format=gbrp,lut3d=file='${cube}':interp=tetrahedral,` +
+            // the table by its name alone, from its folder: a Windows path's colon and backslashes mean other things here
+            `scale=in_color_matrix=${matrix}:flags=accurate_rnd,format=gbrp,lut3d=file=${basename(cube)}:interp=tetrahedral,` +
                 `scale=out_color_matrix=${matrix}:flags=accurate_rnd,format=yuv420p`,
             ...["-c:v", "libx264", "-preset", "ultrafast", "-crf", "8", "-g", "1"],
             ...["-colorspace", matrix === "bt601" ? "smpte170m" : "bt709"],
             out,
         ],
-        { signal },
+        { signal, cwd: dirname(cube) },
     );
 }
