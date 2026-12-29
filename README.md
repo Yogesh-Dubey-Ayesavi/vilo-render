@@ -73,10 +73,10 @@ flowchart LR
 
 Some layers change their own pixels in every frame, such as a counter, growing text or a line that draws itself:
 
-- **Plain text on one line, and SVG shapes in solid colours,** are drawn by the native program from their outlines. Chrome still lays out the page and says which font it used, so these layers need no screenshots.
-- **Everything else** (shadows on text, gradients, emoji, wrapped text) is captured again whenever it changes. If most of the frame changes, one screenshot of the whole page replaces the separate ones.
+- **Text on one line, with or without shadows, and SVG shapes in solid colours or linear gradients,** are drawn by the native program from their outlines. Chrome still lays out the page and says which font it used, so these layers need no screenshots. Shadows and gradients are drawn this way on the CPU; the Mac GPU and Vulkan versions still capture them.
+- **Everything else** (box shadows, CSS gradients, emoji, wrapped text) is captured again whenever it changes. If most of the frame changes, one screenshot of the whole page replaces the separate ones.
 
-Sample frames are always compared with Chrome. A layer that does not match is captured by Chrome instead, and a frame that cannot be built from layers is a full screenshot. This is slower, but nothing goes missing.
+Sample frames are always compared with Chrome, while the video is already being encoded. If the comparison changes any frame, that encoding is thrown away and the video is encoded again. A layer that does not match is captured by Chrome instead, and a frame that cannot be built from layers is a full screenshot. This is slower, but nothing goes missing.
 
 ## Speed
 

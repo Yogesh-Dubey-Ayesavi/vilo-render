@@ -436,7 +436,8 @@ async function work(opt, mark, note, notes, cleanup) {
 
     /* ---------- the scene file, which the native programs read ---------- */
     const full = new Map(); // frame -> picture of the whole page
-    const writeScene = (sharp) => {
+    const fullFrames = []; // every frame Chrome drew whole
+    const writeScene = (sharp, name = "scene.txt") => {
         const lines = [`scene1 ${w} ${h} ${fps} ${N} ${sc.bg}`];
         sheets.forEach((file, i) => lines.push(`sheet ${i} ${encode(file)}`));
         lines.push(...outlineLines);
@@ -457,13 +458,68 @@ async function work(opt, mark, note, notes, cleanup) {
             lines.push(line === last ? "=" : line);
             last = line;
         }
-        const file = join(tmp, "scene.txt");
+        const file = join(tmp, name);
         writeFileSync(file, lines.join("\n") + "\n");
         return file;
     };
 
+    /* ---------- how the video is composited and encoded ---------- */
+    const picture = join(tmp, "picture.mp4");
+    const limits = opt.videoBitrate ? ["--bitrate", opt.videoBitrate] : [];
+    if (opt.maxBitrate) limits.push("--max-bitrate", opt.maxBitrate, "--buffer", opt.bufferSize);
+    if (opt.keyframeInterval) limits.push("--keyframes", Math.max(1, Math.round(opt.keyframeInterval * fps)));
+    const software = ["--preset", opt.preset, "--crf", opt.crf];
+    if (opt.workers) software.push("--workers", opt.workers);
+    const encoding = (line) => {
+        const frame = /^frame (\d+)$/.exec(line)?.[1];
+        if (frame) mark("encoding", 0.3 + (0.69 * frame) / N);
+    };
+    const compose = async (scene, stop) => {
+        const onCpu = (...encoder) =>
+            run(compositor, [scene, picture, ...[...software, ...limits].map(String), ...encoder], {
+                signal: stop,
+                onLine: encoding,
+            });
+        if (!gpu) return onCpu();
+        try {
+            if (gpu !== "metal") return await onCpu("--encoder", gpu);
+            const level = Math.max(0.01, 1 - 0.016 * opt.crf); // Apple's scale from 0 to 1; crf 16 is about 0.75
+            return await run(programs.gpu, [scene, picture, ...["--quality", level, ...limits].map(String)], {
+                signal: stop,
+                onLine: encoding,
+            });
+        } catch (e) {
+            if (opt.gpu || stop?.aborted) throw e;
+            note(`the graphics hardware failed, so the CPU made the video: ${e.message}`);
+            gpu = null;
+            return onCpu();
+        }
+    };
+
     /* ---------- self-check: compare arrangements of layers with real screenshots ---------- */
-    if (opt.check && !opt.reference && !(await selfCheck())) await selfCheck();
+    // The check usually finds nothing, so the video is encoded while it runs. If it changes any frame, that encoding
+    // is stopped and the video is encoded again afterwards.
+    let encodedEarly = null; // resolves to true when the video encoded during the check can be kept
+    if (opt.check && !opt.reference) {
+        await drawWhole();
+        const before = reasons.join("\n"),
+            stop = new AbortController(),
+            attempt = compose(
+                writeScene(false, "early.txt"),
+                signal ? AbortSignal.any([signal, stop.signal]) : stop.signal,
+            ).then(
+                () => true,
+                () => false,
+            );
+        let same = await selfCheck();
+        if (!same) await selfCheck();
+        same &&= reasons.join("\n") === before;
+        if (same) encodedEarly = attempt;
+        else {
+            stop.abort();
+            await attempt;
+        }
+    }
 
     /** Returns false when drawn layers looked wrong. Chrome has taken their pictures then, and the check must run again. */
     async function selfCheck() {
@@ -561,11 +617,15 @@ async function work(opt, mark, note, notes, cleanup) {
     }
 
     /* ---------- frames Chrome draws whole ---------- */
-    const fullFrames = [];
-    reasons.forEach((r, f) => {
-        if (r) fullFrames.push(f);
-    });
-    if (fullFrames.length) {
+    async function drawWhole() {
+        const todo = [];
+        reasons.forEach((r, f) => {
+            if (r && !full.has(f)) todo.push(f);
+        });
+        fullFrames.push(...todo);
+        if (todo.length) await wholeFrames(todo);
+    }
+    async function wholeFrames(fullFrames) {
         const why = {};
         for (const f of fullFrames) (why[reasons[f]] ||= []).push(f);
         for (const [r, l] of Object.entries(why))
@@ -615,6 +675,7 @@ async function work(opt, mark, note, notes, cleanup) {
         }
         mark(`${fullFrames.length} full-page frames`);
     }
+    await drawWhole();
 
     /** More browsers that show the same page, when there are enough frames to share. One browser draws on about two cores. */
     async function helpers(frames) {
@@ -665,40 +726,13 @@ async function work(opt, mark, note, notes, cleanup) {
     const prepared = Date.now();
     mark("chrome closed", 0.3);
 
-    /* ---------- composite and encode ---------- */
     mkdirSync(dirname(output), { recursive: true });
-    const picture = join(tmp, "picture.mp4");
-    const limits = opt.videoBitrate ? ["--bitrate", opt.videoBitrate] : [];
-    if (opt.maxBitrate) limits.push("--max-bitrate", opt.maxBitrate, "--buffer", opt.bufferSize);
-    if (opt.keyframeInterval) limits.push("--keyframes", Math.max(1, Math.round(opt.keyframeInterval * fps)));
-    const software = ["--preset", opt.preset, "--crf", opt.crf];
-    if (opt.workers) software.push("--workers", opt.workers);
-    const encoding = (line) => {
-        const frame = /^frame (\d+)$/.exec(line)?.[1];
-        if (frame) mark("encoding", 0.3 + (0.69 * frame) / N);
-    };
-    const onCpu = (...encoder) =>
-        run(compositor, [scene, picture, ...[...software, ...limits].map(String), ...encoder], {
-            signal,
-            onLine: encoding,
-        });
-    const compose = async () => {
-        if (!gpu) return onCpu();
-        try {
-            if (gpu !== "metal") return await onCpu("--encoder", gpu);
-            const level = Math.max(0.01, 1 - 0.016 * opt.crf); // Apple's scale from 0 to 1; crf 16 is about 0.75
-            return await run(programs.gpu, [scene, picture, ...["--quality", level, ...limits].map(String)], {
-                signal,
-                onLine: encoding,
-            });
-        } catch (e) {
-            if (opt.gpu || signal?.aborted) throw e;
-            note(`the graphics hardware failed, so the CPU made the video: ${e.message}`);
-            gpu = null;
-            return onCpu();
-        }
-    };
-    const [soundClips] = await Promise.all([early ?? mixSound(), compose()]);
+    const [soundClips] = await Promise.all([
+        early ?? mixSound(),
+        (async () => {
+            if (!(await encodedEarly)) await compose(scene, signal);
+        })(),
+    ]);
     const partial = `${output}.${process.pid}.part`; // a failed render never leaves half a video under the real name
     cleanup.push(() => rmSync(partial, { force: true }));
     await joinFiles(picture, soundClips ? sound : null, partial, signal);
