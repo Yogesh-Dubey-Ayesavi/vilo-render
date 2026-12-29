@@ -163,6 +163,11 @@ export async function listFonts(page, cdp, origin) {
     await page.evaluate(() => void queryLocalFonts({ postscriptNames: ["-"] }).catch(() => {}));
 }
 
+// VILO_RENDER_DEBUG=outlines says why a font is not drawn from its outlines
+const why = /\boutlines\b/.test(process.env.VILO_RENDER_DEBUG ?? "")
+    ? (name, reason) => (process.stderr.write(`outlines: ${name}: ${reason}\n`), null)
+    : () => null;
+
 /** Finds the font files Chrome used. Returns one Face for each name, or null where the font cannot be used here. */
 async function faces(names, page, cdp) {
     const web = [];
@@ -188,7 +193,7 @@ async function faces(names, page, cdp) {
         const { result } = await cdp.send("Runtime.evaluate", { expression: `window.__layers.fontUsers[${i}]` });
         const { nodeId } = await cdp.send("DOM.requestNode", { objectId: result.objectId });
         const { fonts } = await cdp.send("CSS.getPlatformFontsForNode", { nodeId });
-        if (fonts.length !== 1) return null; // some letters come from another font
+        if (fonts.length !== 1) return why(names[i], `${fonts.length} fonts`); // some letters come from another font
         const [{ postScriptName: name, familyName, isCustomFont }] = fonts;
         let font;
         if (isCustomFont) {
@@ -208,7 +213,7 @@ async function faces(names, page, cdp) {
                     inside(f.fontWeight),
             );
             const sources = [...new Set(same.map((f) => f.src))];
-            if (sources.length !== 1) return null;
+            if (sources.length !== 1) return why(names[i], `${sources.length} web font files`);
             font = await open(sources[0], undefined, async () => {
                 const reply = await fetch(sources[0]);
                 if (!reply.ok) throw new Error("the font could not be read");
@@ -227,13 +232,13 @@ async function faces(names, page, cdp) {
                 return Buffer.from(text, "base64");
             });
         const axes = font.variationAxes ?? {};
-        if (axes.opsz || (style !== "normal" && !font.italicAngle)) return null; // Chrome changes the shapes itself
+        if (axes.opsz || (style !== "normal" && !font.italicAngle)) return why(names[i], "optical sizes or slanted"); // Chrome changes the shapes itself
         if (axes.wght) font = font.getVariation({ wght: Math.min(axes.wght.max, Math.max(axes.wght.min, bold)) });
-        else if (bold >= 600 && (font["OS/2"]?.usWeightClass ?? 400) < 600) return null; // Chrome thickens it
+        else if (bold >= 600 && (font["OS/2"]?.usWeightClass ?? 400) < 600) return why(names[i], `${name} is not bold`); // Chrome thickens it
         return new Face(font);
     };
     const out = [];
-    for (let i = 0; i < names.length; i++) out.push(await find(i).catch(() => null));
+    for (let i = 0; i < names.length; i++) out.push(await find(i).catch((e) => why(names[i], e.message)));
     await cdp.send("CSS.disable");
     await cdp.send("DOM.disable");
     return out;
@@ -294,6 +299,7 @@ export async function outlines({ fonts, pictures }, page, cdp) {
             // The sum of the letters must be what Chrome measured, with or without a space at the end.
             const width = line && line.width * t.size + line.glyphs.length * t.spacing;
             if (!line || Math.abs(width - t.width) > 0.1 + 0.002 * line.glyphs.length) {
+                why(t.font, line ? `"${t.text}" is ${width} wide here and ${t.width} in Chrome` : "no font file");
                 failed.add(slice);
                 break;
             }
