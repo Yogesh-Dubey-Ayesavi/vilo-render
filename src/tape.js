@@ -129,6 +129,10 @@
             if (!canvases.has(c)) canvases.set(c, { versions: Array(Math.max(0, f)).fill(0), pictures: [null] });
             const { pictures } = canvases.get(c),
                 i = f < 0 ? 0 : pictures.length; // before the first frame only the last picture counts
+            if (C.workerPictures.has(c)) {
+                pictures[i] = C.workerPictures.get(c); // a worker draws it, and sent its picture
+                continue;
+            }
             try {
                 waiting.push(
                     new Promise((done) =>

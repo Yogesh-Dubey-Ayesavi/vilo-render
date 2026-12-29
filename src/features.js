@@ -19,9 +19,7 @@ const NO_PLAYER = attribute("lottie-src");
 const CLOCK =
     /\b(?:requestAnimationFrame|setInterval|setTimeout)\s*\(|\bperformance\s*\.\s*now\b|\bDate\s*\.\s*now\b|\bnew\s+Date\s*\(\s*\)/;
 // What a script on the clock can do that tape.js does not see.
-const UNSEEN = [
-    [/\bnew\s+(?:Shared)?Worker\s*\(|\btransferControlToOffscreen\b/, "scripts that animate in a web worker"],
-];
+const UNSEEN = [[/\bnew\s+SharedWorker\s*\(/, "scripts that animate in a shared worker"]];
 const IN_SCRIPTS = [
     [
         // getVariables, window.__hf.buildReady and the 3D clocks are done here; anything else of HyperFrames' is not
@@ -79,7 +77,7 @@ const LIBRARY = /^[a-z]+:|\.min\.js|gsap|lottie/i;
 
 /** Whether scripts follow the clock instead of the timeline. */
 export const usesClock = (sources, project) =>
-    sources.some((s) => parts(s, project).scripts.some((code) => CLOCK.test(code)));
+    sources.some((s) => parts(s, project).scripts.some((code) => CLOCK.test(code) || /\bnew\s+Worker\s*\(/.test(code)));
 
 /** sources: the text of index.html and of every file it brings in. */
 export function unsupported(sources, project) {

@@ -279,3 +279,32 @@ test("scripts that change shadow roots or scroll are recorded like the rest of t
     near(at(10, 62), 255, 3, "scrolled into view, at the top");
     near(picture(output, 3)(10, 80), 0, 3, "not yet scrolled into view");
 });
+
+test("web workers run on the same clock, and draw on canvases handed to them", async () => {
+    const dir = page(
+        "worker",
+        `<canvas id="c" width="320" height="40" style="top:0;left:0"></canvas>
+        <b id="b" style="top:60px;left:0;width:20px;height:20px;background:#fff"></b>
+        <script>
+            const off = document.getElementById("c").transferControlToOffscreen(), w = new Worker("draw.js");
+            w.postMessage({ canvas: off }, [off]);
+            new Worker("count.js").onmessage = (e) => (document.getElementById("b").style.left = e.data * 10 + "px");
+        </script>`,
+    );
+    writeFileSync(
+        join(dir, "draw.js"),
+        `let g, began;
+        onmessage = (e) => { g = e.data.canvas.getContext("2d"); began = performance.now(); requestAnimationFrame(step); };
+        function step(now) { g.clearRect(0, 0, 320, 40); g.fillStyle = "#fff"; g.fillRect((now - began) / 1000 * 200, 10, 20, 20); requestAnimationFrame(step); }`,
+    );
+    writeFileSync(join(dir, "count.js"), "let n = 0; setInterval(() => postMessage(++n), 100);");
+    const output = join(work, "worker.mp4"),
+        again = join(work, "worker2.mp4"),
+        report = await render({ dir, output, quality });
+    assert.equal(report.renderer, "vilo-render", report.warnings.join("; "));
+    const at = picture(output, 15);
+    near(edge(at, 20), 100, 5, "drawn by a worker on an offscreen canvas");
+    near(edge(at, 70), 50, 1, "moved by a worker's timer"); // five ticks of 100 ms by half a second
+    await render({ dir, output: again, quality });
+    assert.equal(similarity(output, again).worst, 1, "two renders differ");
+});

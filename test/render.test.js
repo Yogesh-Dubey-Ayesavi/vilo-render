@@ -154,7 +154,7 @@ test("every feature the engine lacks is noticed", () => {
         "<script>window.__hyperframes.seek(1)</script>",
         `<audio data-automation='{"version":1,"lanes":[{"target":"speed","points":[{"t":0,"v":1}]}]}'>`,
         "<script>new DotLottieWorker({})</script>",
-        "<script>requestAnimationFrame(() => new Worker('w.js'))</script>",
+        "<script>requestAnimationFrame(() => new SharedWorker('w.js'))</script>",
     ])
         assert.ok(seen(html), html);
     for (const html of [
