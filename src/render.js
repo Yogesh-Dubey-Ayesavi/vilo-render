@@ -86,8 +86,10 @@ async function findGpu(programs, folder, opt) {
     return { gpu: null, problem: problems.join("; ") || "none was found" };
 }
 
-// Software drawing always: it is what a server has, and it gives the same picture everywhere.
-const launch = (executablePath, viewport) =>
+// Software drawing always: it is what a server has, and it gives the same picture everywhere. A page that draws with
+// WebGPU gets SwiftShader's Vulkan, and Chrome's compositor on SwiftShader too, which is the only way WebGPU's
+// pictures reach a screenshot.
+const launch = (executablePath, viewport, webgpu = false) =>
     puppeteer.launch({
         executablePath,
         headless: "shell",
@@ -99,7 +101,9 @@ const launch = (executablePath, viewport) =>
             "--use-gl=angle",
             "--use-angle=swiftshader",
             "--enable-unsafe-swiftshader",
-            "--disable-gpu-compositing",
+            ...(webgpu
+                ? ["--enable-unsafe-webgpu", "--enable-features=Vulkan", "--use-vulkan=swiftshader"]
+                : ["--disable-gpu-compositing"]),
             "--disable-frame-rate-limit", // a screenshot does not wait for the next tick of a 60 fps clock
             "--disable-gpu-vsync",
             "--font-render-hinting=none",
@@ -192,8 +196,9 @@ async function work(opt, mark, note, notes, cleanup) {
         deviceScaleFactor: 1,
     };
     const browsers = [];
+    let webgpu = false;
     const openChrome = async () => {
-        const browser = await launch(opt.chrome || findChrome(), viewport);
+        const browser = await launch(opt.chrome || findChrome(), viewport, webgpu);
         browsers.push(browser);
         return browser;
     };
@@ -209,7 +214,7 @@ async function work(opt, mark, note, notes, cleanup) {
     };
     cleanup.push(closeChrome);
     signal?.addEventListener("abort", closeChrome, { once: true });
-    const browser = await openChrome();
+    let browser = await openChrome();
     signal?.throwIfAborted();
     const whole = await assemble(html, project, browser, server.address, {
             given: opt.variables,
@@ -217,6 +222,15 @@ async function work(opt, mark, note, notes, cleanup) {
         }),
         unable = unsupported(whole.sources, project);
     if (unable.length) throw new NeedsHyperframes(unable);
+    if (
+        whole.sources.some((text) =>
+            /\bnavigator\s*\.\s*gpu\b|getContext\(\s*["']webgpu|data-requires-webgpu/.test(text),
+        )
+    ) {
+        webgpu = true;
+        await closeChrome();
+        browser = await openChrome();
+    }
     html = await withFonts(whole.html, opt.dist, note);
     // HyperFrames adds the same rule. Without a <head> the browser makes one for the first <style> it meets.
     const top = /<head[^>]*>/i.test(html) ? /<head[^>]*>/i : /^\s*(<!doctype[^>]*>)?\s*(<html[^>]*>)?/i;
@@ -255,6 +269,10 @@ async function work(opt, mark, note, notes, cleanup) {
                                 .join(""),
                     );
                 });
+        // a 3D or generative page may build itself first (HyperFrames' window.__hf.buildReady)
+        const built = page.evaluate(() => Promise.resolve(window.__hf?.buildReady).then(() => true));
+        if (!(await Promise.race([built, new Promise((r) => setTimeout(r, opt.timelineTimeout, false))])))
+            throw new Error("the page's window.__hf.buildReady did not finish");
         await page.evaluate(async () => {
             for (const i of document.images) i.loading = "eager";
             await document.fonts.ready;

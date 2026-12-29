@@ -6,7 +6,6 @@ const attribute = (names) => new RegExp(`<[a-z][^<>]*\\sdata-(?:${names})(?=[\\s
 const IN_PAGE = [
     [attribute("hidden"), "hidden elements (data-hidden)"],
     [attribute("color-grading|color-group|vfx-[a-z-]+"), "colour grading or visual effects"],
-    [attribute("requires-webgpu|hf-3d"), "WebGPU or 3D scenes"],
     [attribute("hf-studio-[a-z-]+|hf-auto-start"), "edits made in HyperFrames Studio"],
     [
         /<[a-z][^<>]*\sdata-(?:start|end|duration|media-start|playback-start|playback-rate)=(?:"(?!\s*-?[\d.]+(?:e-?\d+)?\s*")[^"]+"|'(?!\s*-?[\d.]+(?:e-?\d+)?\s*')[^']+')/i,
@@ -26,7 +25,11 @@ const UNSEEN = [
     [/\battachShadow\s*\(/, "scripts that animate inside a shadow root"],
 ];
 const IN_SCRIPTS = [
-    [/\b__hyperframes\b(?!\s*\.\s*getVariables\b)|\b__hf(?!Lottie\b)\w*/, "HyperFrames' own page functions"],
+    [
+        // getVariables, window.__hf.buildReady and the 3D clocks are done here; anything else of HyperFrames' is not
+        /\b__hyperframes\b(?!\s*\.\s*getVariables\b)|\b__hf(?:(?!Lottie\b|ThreeTime\b|TypegpuTime\b)\w+|\s*\.\s*(?!buildReady\b)\w+)/,
+        "HyperFrames' own page functions",
+    ],
     [/\bHyperShader\b/i, "shader transitions"],
     [/\bDotLottieWorker\b/, "Lottie animations that play in a web worker"],
 ];
