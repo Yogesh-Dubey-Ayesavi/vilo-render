@@ -44,6 +44,7 @@ __declspec(dllimport) void* __stdcall LocalFree(void*);
 }
 static std::vector<std::string> utf8Arguments;
 static std::vector<char*> utf8Pointers;
+
 static void wideArguments(int& argc, char**& argv) {
     int n = 0;
     wchar_t** w = CommandLineToArgvW(GetCommandLineW(), &n);
@@ -64,6 +65,7 @@ static void wideArguments(int& argc, char**& argv) {
     argv = utf8Pointers.data();
     _setmode(_fileno(stdout), _O_BINARY);  // lines end in \n alone, as the engine reads them
 }
+
 static FILE* openFile(const char* name, const char* mode) {
     auto wide = [](const char* s) {
         int size = MultiByteToWideChar(65001, 0, s, -1, nullptr, 0);
@@ -76,6 +78,7 @@ static FILE* openFile(const char* name, const char* mode) {
 }
 #else
 static void wideArguments(int&, char**&) {}
+
 static FILE* openFile(const char* name, const char* mode) {
     return fopen(name, mode);
 }
