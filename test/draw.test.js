@@ -74,21 +74,21 @@ test("shapes that change in every frame", async () => {
     );
 });
 
-test("what cannot be drawn from outlines is still captured by Chrome", async () => {
+test("text shadows are drawn from outlines, and what cannot be drawn is still captured by Chrome", async () => {
     await compare(
         "chrome",
         `#root>*{position:absolute;left:20px;margin:0;font:30px Arial,sans-serif;animation-name:size}@keyframes size{from{font-size:20px}to{font-size:40px}}
         #shadow{top:10px;text-shadow:2px 2px 4px #f00}#wrapped{top:70px;width:300px}#emoji{top:210px}#outline{top:270px;-webkit-text-stroke:1px #f0f}#under{top:330px;text-decoration:underline}#mixed{top:390px}`,
         `<p id="shadow" CLIP>Shadow</p><p id="wrapped" CLIP>These words need more than one line to fit</p><p id="emoji" CLIP>Party 🎉</p>
         <p id="outline" CLIP>Outline</p><p id="under" CLIP>Underline</p><p id="mixed" CLIP>One <b>bold</b> word</p>`,
-        { chrome: ["shadow", "wrapped", "emoji", "outline", "under", "mixed"] },
+        { drawn: ["shadow"], chrome: ["wrapped", "emoji", "outline", "under", "mixed"] },
     );
 });
 
 test("one screenshot of the whole page replaces many of its layers when that is cheaper", async () => {
     const report = await compare(
         "whole",
-        `#root>*{position:absolute;left:10px;margin:0;font:700 60px Arial,sans-serif;text-shadow:0 0 9px #f60;animation-name:size}@keyframes size{from{font-size:50px}to{font-size:90px}}`,
+        `#root>*{position:absolute;left:10px;margin:0;font:700 60px Arial,sans-serif;text-decoration:underline #f60;animation-name:size}@keyframes size{from{font-size:50px}to{font-size:90px}}`,
         [...Array(9).keys()].map((i) => `<p id="p${i}" CLIP style="top:${i * 45}px">Overlapping ${i}</p>`).join(""),
         {},
     );
@@ -119,4 +119,13 @@ test("SVG paths are read as browsers read them", () => {
     assert.deepEqual(flat("M0 0a5 5 0 0 1 10 0").at(-1).split(" ").slice(-2), ["10", "0"]);
     assert.equal(parsePath("L1 2"), null);
     assert.equal(parsePath("M1"), null);
+});
+
+test("SVG shapes painted with linear gradients are drawn from outlines", async () => {
+    await compare(
+        "gradient",
+        `#root>*{position:absolute;left:0;top:0}path{stroke-dasharray:900;animation:draw ${DURATION}s linear both}@keyframes draw{from{stroke-dashoffset:900}to{stroke-dashoffset:0}}`,
+        `<svg id="lines" CLIP width="320" height="240"><defs><linearGradient id="a" gradientUnits="userSpaceOnUse" x2="320" y2="240"><stop stop-color="#f93"/><stop offset=".6" stop-color="#39f" stop-opacity=".7"/><stop offset="1" stop-color="#f39"/></linearGradient><linearGradient id="b"><stop stop-color="#0c6"/><stop offset="1" stop-color="#60c"/></linearGradient></defs><path d="M10 220 C 300 200 0 40 300 20" fill="none" stroke="url(#a)" stroke-width="12"/><path d="M40 40 h120 v120 h-120z" fill="url(#b)" stroke="none"/></svg>`,
+        { drawn: ["lines"] },
+    );
 });

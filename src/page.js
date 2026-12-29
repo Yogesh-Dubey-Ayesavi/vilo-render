@@ -1328,6 +1328,19 @@
         "fontVariantAlternates",
         "fontVariantPosition",
     ];
+    // text-shadow as [dx, dy, sigma, rgba], top shadow first; null when the native programs cannot draw it.
+    const textShadows = (s) => {
+        if (s === "none") return [];
+        if (!drawRich) return null;
+        const out = [];
+        for (const q of s.split(/,(?![^(]*\))/)) {
+            const m = /^\s*(rgba?\([^)]*\))\s+(-?[\d.]+)px\s+(-?[\d.]+)px(?:\s+([\d.]+)px)?\s*$/.exec(q),
+                color = m && rgba(m[1]);
+            if (!color) return null;
+            out.push([+m[2], +m[3], (+m[4] || 0) / 2, color]);
+        }
+        return out;
+    };
     const describeText = (el) => {
         const c = css(el),
             texts = [...el.childNodes].filter((n) => n.nodeType === 3 && n.data.trim());
@@ -1338,7 +1351,7 @@
             !clear(c.backgroundColor) ||
             c.backgroundImage !== "none" ||
             c.boxShadow !== "none" ||
-            c.textShadow !== "none" ||
+            !textShadows(c.textShadow) ||
             (c.outlineStyle !== "none" && parseFloat(c.outlineWidth)) ||
             parseFloat(c.webkitTextStrokeWidth) ||
             c.display === "list-item" ||
@@ -1383,6 +1396,7 @@
             x: rects[0].left,
             y: rects[0].top + baseline(c, font),
             width: rects[0].width,
+            shadows: textShadows(c.textShadow),
         };
     };
     const n4 = (x) => +x.toFixed(4);
@@ -1418,6 +1432,44 @@
             }
         }
         return null;
+    };
+    // A paint that is a linear gradient: its end points in the user space of `k`, and its stops as [offset, r, g, b, a].
+    // false when the paint is a plain colour, null when the native programs cannot draw it.
+    const gradientOf = (paint, k) => {
+        if (!/^url\(/.test(paint)) return false;
+        if (!drawRich) return null;
+        const id = /#([^"')]+)["']?\)/.exec(paint)?.[1],
+            g = id && document.getElementById(decodeURIComponent(id));
+        if (!(g instanceof SVGLinearGradientElement) || g.hasAttribute("href") || g.hasAttribute("xlink:href"))
+            return null;
+        if (g.gradientTransform.baseVal.numberOfItems || g.spreadMethod.baseVal !== 1) return null; // pad only
+        const v = (n) => g[n].animVal,
+            user = g.gradientUnits.baseVal === 1;
+        // in a bounding box, 100% and 1 are the same; other units are not
+        const fraction = (n) =>
+            v(n).unitType === SVGLength.SVG_LENGTHTYPE_NUMBER
+                ? v(n).valueInSpecifiedUnits
+                : v(n).unitType === SVGLength.SVG_LENGTHTYPE_PERCENTAGE
+                  ? v(n).valueInSpecifiedUnits / 100
+                  : NaN;
+        let [x1, y1, x2, y2] = ["x1", "y1", "x2", "y2"].map((n) => (user ? v(n).value : fraction(n)));
+        if ([x1, y1, x2, y2].some(isNaN)) return null;
+        if (!user) {
+            const b = k.getBBox();
+            if (!(b.width > 0 && b.height > 0)) return null;
+            [x1, x2] = [x1, x2].map((t) => b.x + t * b.width);
+            [y1, y2] = [y1, y2].map((t) => b.y + t * b.height);
+        }
+        const stops = [];
+        let last = 0;
+        for (const st of g.querySelectorAll(":scope > stop")) {
+            const c = css(st),
+                color = rgba(c.stopColor);
+            if (!color) return null;
+            last = Math.min(1, Math.max(last, st.offset.animVal));
+            stops.push([last, ...color.slice(0, 3), color[3] * +c.stopOpacity]);
+        }
+        return stops.length ? { p: [x1, y1, x2, y2], stops } : null;
     };
     const describeSvg = (svg) => {
         const c = css(svg),
@@ -1492,8 +1544,11 @@
                     s.markerEnd !== "none"
                 )
                     return false;
-                const fill = s.fill === "none" ? null : rgba(s.fill),
-                    stroke = s.stroke === "none" ? null : rgba(s.stroke),
+                const fillGrad = gradientOf(s.fill, k),
+                    strokeGrad = gradientOf(s.stroke, k);
+                if (fillGrad === null || strokeGrad === null) return false;
+                const fill = s.fill === "none" ? null : fillGrad ? [0, 0, 0, 1] : rgba(s.fill),
+                    stroke = s.stroke === "none" ? null : strokeGrad ? [0, 0, 0, 1] : rgba(s.stroke),
                     width = px(s.strokeWidth);
                 if ((s.fill !== "none" && !fill) || (s.stroke !== "none" && (!stroke || isNaN(width)))) return false;
                 const filled = fill && fill[3] * +s.fillOpacity > 0 && k.tagName !== "line",
@@ -1505,6 +1560,7 @@
                     out.push({
                         ...base,
                         color: [...fill.slice(0, 3), fill[3] * s.fillOpacity * o],
+                        gradient: fillGrad || undefined,
                         evenOdd: s.fillRule === "evenodd",
                     });
                 if (stroked) {
@@ -1521,6 +1577,7 @@
                     out.push({
                         ...base,
                         color: [...stroke.slice(0, 3), stroke[3] * s.strokeOpacity * o],
+                        gradient: strokeGrad || undefined,
                         width,
                         cap: ["butt", "round", "square"].indexOf(s.strokeLinecap),
                         join: ["miter", "round", "bevel"].indexOf(s.strokeLinejoin),
@@ -2415,6 +2472,8 @@
     /* ---------- drawing without Chrome ---------- */
     const FEW = 3; // a layer with no more pictures than this is captured: Chrome's own picture is the safest one
     // The layers that change often enough, and what each of their pictures shows.
+    let drawRich = false; // shadows on text: only the CPU program draws them so far
+    L.rich = (on) => (drawRich = !!on);
     L.drawings = () => {
         const bySlice = new Map();
         for (const p of L.pics)
@@ -2526,8 +2585,42 @@
             }
             return [...all];
         };
+        // A canvas that scripts painted, alone in its layer and shown at its own size, is taken from what the script
+        // painted instead of from a screenshot: its picture is already kept as a PNG.
+        const plainCanvas = (b) => {
+            if (!L.canvasPng || b.tiles || b.pics.length !== 1) return null;
+            const p = L.pics[b.pics[0]];
+            if (p.bg || p.matte || !p.s || p.s.members.length !== 1) return null;
+            const el = p.s.members[0].el;
+            if (!(el instanceof HTMLCanvasElement) || !el.width || !el.height) return null;
+            const c = css(el);
+            if (c.filter !== "none" || c.mixBlendMode !== "normal" || c.clipPath !== "none" || c.maskImage !== "none")
+                return null;
+            if (
+                ["Top", "Right", "Bottom", "Left"].some(
+                    (k) => parseFloat(c[`border${k}Width`]) || parseFloat(c[`padding${k}`]),
+                )
+            )
+                return null;
+            if (!clear(c.backgroundColor) || c.backgroundImage !== "none" || c.boxShadow !== "none") return null;
+            if (["TopLeft", "TopRight", "BottomRight", "BottomLeft"].some((k) => parseFloat(c[`border${k}Radius`])))
+                return null;
+            const [a, x, , y, d] = [p.R[0], p.R[1], p.R[2], p.R[3], p.R[4]];
+            if (Math.abs(a - 1) > 1e-6 || Math.abs(d - 1) > 1e-6 || Math.abs(x) > 1e-6 || Math.abs(y) > 1e-6)
+                return null;
+            const w = p.B[2] - p.B[0],
+                h = p.B[3] - p.B[1];
+            if (Math.abs(w - el.width) > 1e-3 || Math.abs(h - el.height) > 1e-3) return null;
+            return { member: el, f: b.f };
+        };
+        L.directCanvas = new Map();
         return out.map((b, i) => ({
             i,
+            canvas: (() => {
+                const d = plainCanvas(b);
+                if (d) L.directCanvas.set(i, d);
+                return !!d;
+            })(),
             f: b.f,
             users: users(b),
             tiles: b.tiles,
@@ -2543,6 +2636,11 @@
                 };
             }),
         }));
+    };
+    /** The picture of a batch that plainCanvas found, as base64 PNG, or null. */
+    L.canvasBatch = (i) => {
+        const d = L.directCanvas?.get(i);
+        return d ? L.canvasPng(d.member, d.f) : null;
     };
     let lastSeek = -1;
     L.clear = () => {

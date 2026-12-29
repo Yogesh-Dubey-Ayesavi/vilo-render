@@ -253,6 +253,16 @@
         for (const a of document.getAnimations())
             if (!base.has(a) && ![...base].some((b) => b.animationName && nameOf(b) === nameOf(a))) a.cancel();
     };
+    /** The PNG that a canvas showed in frame f, as base64, or null when there is none. */
+    L.canvasPng = async (c, f) => {
+        const kept = canvases.get(c),
+            blob = kept?.pictures[kept.versions[f]];
+        if (!blob) return null;
+        const bytes = new Uint8Array(await blob.arrayBuffer());
+        let s = "";
+        for (let i = 0; i < bytes.length; i += 32768) s += String.fromCharCode(...bytes.subarray(i, i + 32768));
+        return btoa(s);
+    };
     /** Which picture a canvas shows now. Equal numbers mean equal pictures. */
     L.canvasVersion = (c) => canvases.get(c)?.versions[at];
     /** Paints the canvases for the frame that was sought last. */
