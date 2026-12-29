@@ -330,6 +330,7 @@ async function work(opt, mark, note, notes, cleanup) {
         sharp: !opt.motionBlur,
     });
     if (texts && !opt.reference) await listFonts(page, cdp, new URL(server.address).origin).catch(() => {});
+    await page.evaluate((on) => window.__layers.rich(on), gpu !== "metal" && !opt.vulkan);
     await page.evaluate((m) => window.__layers.record(m), meta);
     mark("page analysed", 0.1);
 
