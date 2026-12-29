@@ -450,6 +450,25 @@
               (typeof el.className === "string" && el.className ? "." + el.className.trim().split(/\s+/)[0] : "") +
               (el.closest("[id]") && el.closest("[id]") !== el ? " in #" + el.closest("[id]").id : "");
 
+    // Shadow roots: those that clock.js saw made, and open ones made before it ran.
+    const shadowRoots = () => {
+        const all = new Set(window.__clock?.shadows?.values() ?? []);
+        for (const el of document.querySelectorAll("*")) if (el.shadowRoot) all.add(el.shadowRoot);
+        for (const r of [...all]) for (const el of r.querySelectorAll("*")) if (el.shadowRoot) all.add(el.shadowRoot);
+        return [...all];
+    };
+    const shadowOf = (el) => window.__clock?.shadows?.get(el) ?? el.shadowRoot;
+    /** What a shadow root shows now: its markup, inline styles, and where its animations are. */
+    const shadowState = (r) => {
+        let s = r.innerHTML;
+        for (const a of r.getAnimations?.() ?? []) s += "@" + a.effect?.getComputedTiming().progress;
+        for (const el of r.querySelectorAll("*")) {
+            const inner = shadowOf(el);
+            if (inner) s += "[" + shadowState(inner) + "]";
+        }
+        return s;
+    };
+
     // The clock and the styles that showing a frame needs. L.analyse builds on it.
     const prepare = (o) => {
         ({ fps, start: t0, frames: N, w: W, h: H } = o);
@@ -501,6 +520,13 @@
         // pass 1: which elements does the timeline change at all?
         const mo = new MutationObserver(() => {});
         const touch = (el, k) => {
+            if (el && el.nodeType !== 1 && el.host) el = el.host; // a shadow root
+            if (el && el.getRootNode() !== document && el.getRootNode().host) {
+                // inside a shadow root: its host shows the change, as a picture of its own
+                el = el.getRootNode().host;
+                while (el.getRootNode() !== document && el.getRootNode().host) el = el.getRootNode().host;
+                k = "kids";
+            }
             if (!el || el.nodeType !== 1) return;
             let t = touched.get(el);
             if (!t) touched.set(el, (t = {}));
@@ -521,13 +547,15 @@
         };
         L.seek(0.001);
         L.seek(0);
-        mo.observe(document.documentElement, {
+        const watch = {
             attributes: true,
             childList: true,
             characterData: true,
             subtree: true,
             attributeOldValue: true,
-        });
+        };
+        mo.observe(document.documentElement, watch);
+        for (const r of shadowRoots()) mo.observe(r, watch);
         L.seek(frameTime(0));
         for (let f = 0; f < N; f++) {
             L.seek(frameTime(f));
@@ -552,8 +580,11 @@
         }
 
         // element list; svg, canvas and elements whose children are rewritten count as one element
+        const scrolled = window.__clock?.scrolled ?? new Set();
         const isAtom = (el) =>
             atomicTag(el) ||
+            !!shadowOf(el) ||
+            scrolled.has(el) ||
             (touched.get(el)?.kids && !el.querySelector("video") && el !== root && el !== document.body);
         const walk = (el, parent) => {
             if (SKIP.has(el.tagName)) return;
@@ -577,6 +608,9 @@
             cand.add(o);
             animOf.set(o, [...(animOf.get(o) || []), ...list.map((a) => ({ ...a, content: true }))]);
         }
+        // the whole page scrolled: every frame is drawn by Chrome
+        if (scrolled.has(document.documentElement) || scrolled.has(document.body))
+            touch(document.documentElement, "attr");
         const htmlTouched = touched.has(document.documentElement);
         for (const [el, k] of touched) {
             if (el === document.documentElement) {
@@ -594,7 +628,9 @@
             if (k.deep) for (const e of els) if (el !== e.el && el.contains(e.el)) cand.add(e.el);
         }
         for (const c of timed) if (info.has(c.el)) cand.add(c.el);
-        for (const e of els) if (e.el.tagName === "CANVAS" || e.el.tagName === "IFRAME") cand.add(e.el);
+        for (const e of els)
+            if (e.el.tagName === "CANVAS" || e.el.tagName === "IFRAME" || shadowOf(e.el) || scrolled.has(e.el))
+                cand.add(e.el);
         for (const e of els) e.static = {};
 
         // pass 2: read changing values
@@ -648,6 +684,9 @@
                             content +=
                                 attrs(x) + (x.getAttribute("style") || "") + (touched.get(x).kids ? x.innerHTML : "");
                 }
+                const shadow = shadowOf(el);
+                if (shadow) content += "%" + shadowState(shadow);
+                if (scrolled.has(el)) content += "^" + el.scrollLeft + "," + el.scrollTop;
                 // a page that draws on "hf-seek" draws its canvases anew for every frame
                 if (el.tagName === "CANVAS" || el.tagName === "IFRAME")
                     content += "#" + (window.__clock?.hfSeek ? f : (L.canvasVersion?.(el) ?? f));

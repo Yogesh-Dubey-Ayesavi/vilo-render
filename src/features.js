@@ -21,8 +21,6 @@ const CLOCK =
 // What a script on the clock can do that tape.js does not see.
 const UNSEEN = [
     [/\bnew\s+(?:Shared)?Worker\s*\(|\btransferControlToOffscreen\b/, "scripts that animate in a web worker"],
-    [/\.scroll(?:To|By|IntoView)\s*\(|\.scroll(?:Top|Left)\s*[-+*/]?=(?!=)/, "scripts that scroll the page"],
-    [/\battachShadow\s*\(/, "scripts that animate inside a shadow root"],
 ];
 const IN_SCRIPTS = [
     [

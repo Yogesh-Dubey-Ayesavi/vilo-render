@@ -14,6 +14,44 @@ export function clock({ run, now: began }) {
     // HyperFrames' seek protocol: a page that listens for "hf-seek" draws when page.js says which time to show,
     // and may hand a promise to window.__hf.buildReady while it builds itself.
     window.__hf ??= {};
+    // Elements that scripts scroll: scrolling changes what shows without changing the page, so it is noticed here.
+    C.scrolled = new Set();
+    for (const name of ["scrollTop", "scrollLeft"]) {
+        const own = Object.getOwnPropertyDescriptor(Element.prototype, name);
+        Object.defineProperty(Element.prototype, name, {
+            ...own,
+            set(v) {
+                C.scrolled.add(this);
+                own.set.call(this, v);
+            },
+        });
+    }
+    for (const name of ["scroll", "scrollTo", "scrollBy", "scrollIntoView"]) {
+        const own = Element.prototype[name];
+        if (own)
+            Element.prototype[name] = function (...args) {
+                if (name === "scrollIntoView")
+                    for (let p = this.parentElement; p; p = p.parentElement) C.scrolled.add(p);
+                else C.scrolled.add(this);
+                return own.apply(this, args);
+            };
+    }
+    for (const name of ["scroll", "scrollTo", "scrollBy"]) {
+        const own = window[name].bind(window);
+        window[name] = (...args) => {
+            C.scrolled.add(document.scrollingElement || document.documentElement);
+            return own(...args);
+        };
+    }
+    // Shadow roots, open and closed, so what scripts change inside them can be seen.
+    C.shadows = new Map(); // host -> its shadow root
+    const attach = Element.prototype.attachShadow;
+    Element.prototype.attachShadow = function (...args) {
+        const root = attach.apply(this, args);
+        C.shadows.set(this, root);
+        C.onShadow?.(root);
+        return root;
+    };
     const listen = window.addEventListener;
     window.addEventListener = function (type, ...rest) {
         if (type === "hf-seek") C.hfSeek = true;
