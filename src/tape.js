@@ -120,6 +120,8 @@
     };
 
     const snapshots = (f, waiting) => {
+        // A page on HyperFrames' seek protocol draws its canvases itself whenever a frame is shown.
+        if (C.hfSeek) return C.drawn.clear();
         for (const c of C.drawn) {
             if (!(c instanceof HTMLCanvasElement) || !c.isConnected || !c.width || !c.height) continue;
             if (!canvases.has(c)) canvases.set(c, { versions: Array(Math.max(0, f)).fill(0), pictures: [null] });

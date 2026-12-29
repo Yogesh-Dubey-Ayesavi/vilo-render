@@ -148,7 +148,37 @@
             }
         }
     };
+    // HyperFrames' seek protocol for 3D, WebGPU and generative pages: the page draws in an "hf-seek" listener, from
+    // e.detail.time, and hands any work that finishes later to e.detail.waitUntil(). It is sent only before a picture
+    // is taken, since reading styles does not need the drawing.
+    let drawAt = null,
+        drawn = null;
+    const drawSeek = async () => {
+        if (drawAt === null || drawAt === drawn || !window.__clock?.hfSeek) return;
+        drawn = drawAt;
+        const waiting = [];
+        let open = true;
+        window.__hfThreeTime = window.__hfTypegpuTime = drawAt;
+        window.dispatchEvent(
+            new CustomEvent("hf-seek", {
+                detail: {
+                    time: drawAt,
+                    waitUntil: (p) => {
+                        if (!open)
+                            throw new Error("hf-seek waitUntil() must be called synchronously from the event listener");
+                        waiting.push(p);
+                    },
+                },
+            }),
+        );
+        open = false;
+        await Promise.all(waiting);
+        await new Promise((r) => (window.__clock?.frame ?? requestAnimationFrame)(r)); // what WebGL and WebGPU drew reaches the screen
+    };
+    L.drawSeek = drawSeek;
     L.seek = (t) => {
+        drawAt = t;
+        window.__hfThreeTime = window.__hfTypegpuTime = t;
         seekLotties(t);
         for (const [tl, from] of timelines()) {
             const at = Math.max(0, t - from);
@@ -618,7 +648,9 @@
                             content +=
                                 attrs(x) + (x.getAttribute("style") || "") + (touched.get(x).kids ? x.innerHTML : "");
                 }
-                if (el.tagName === "CANVAS" || el.tagName === "IFRAME") content += "#" + (L.canvasVersion?.(el) ?? f);
+                // a page that draws on "hf-seek" draws its canvases anew for every frame
+                if (el.tagName === "CANVAS" || el.tagName === "IFRAME")
+                    content += "#" + (window.__clock?.hfSeek ? f : (L.canvasVersion?.(el) ?? f));
                 for (const a of animOf.get(el) || [])
                     if (a.content) content += "@" + a.a.effect.getComputedTiming().progress;
                 const v = read(el),
@@ -2664,6 +2696,7 @@
             lastSeek = b.f;
         }
         await L.paint?.();
+        await drawSeek();
         for (const id of b.pics) {
             const p = L.pics[id];
             if (p.bg) {
@@ -2731,6 +2764,7 @@
         applyVisibility(t);
         lastSeek = f;
         await L.paint?.();
+        await drawSeek();
         const wait = [];
         document.querySelectorAll("video").forEach((v, i) => {
             let img = v.nextElementSibling;

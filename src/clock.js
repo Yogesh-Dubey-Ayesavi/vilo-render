@@ -10,7 +10,15 @@ export function clock({ run, now: began }) {
         frame: window.requestAnimationFrame.bind(window),
         timeout: window.setTimeout.bind(window),
     };
-    const C = (window.__clock = { frame: real.frame, run, wanted: false, now: 0 });
+    const C = (window.__clock = { frame: real.frame, run, wanted: false, now: 0, hfSeek: false });
+    // HyperFrames' seek protocol: a page that listens for "hf-seek" draws when page.js says which time to show,
+    // and may hand a promise to window.__hf.buildReady while it builds itself.
+    window.__hf ??= {};
+    const listen = window.addEventListener;
+    window.addEventListener = function (type, ...rest) {
+        if (type === "hf-seek") C.hfSeek = true;
+        return listen.call(this, type, ...rest);
+    };
     if (!run) {
         window.requestAnimationFrame = (callback) => {
             // GSAP and Lottie ask for frames too, but they are moved to each frame's time.
