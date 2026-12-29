@@ -119,12 +119,15 @@ test("a page part that is missing stops the render", async () => {
 test("what the engine cannot do goes to HyperFrames, with the same options, or is refused", async () => {
     const dir = page("animated-image", '<img src="a.gif">'),
         output = join(work, "handed.mp4"),
-        bin = join(dir, "node_modules/.bin");
+        bin = join(dir, "node_modules/hyperframes");
     await assert.rejects(render({ dir, output, fallback: false }), /animated images/);
+    // a stand-in package whose command writes down the words it was given
     mkdirSync(bin, { recursive: true });
-    writeFileSync(join(bin, "hyperframes"), '#!/bin/sh\nprintf "%s\\n" "$@" > "$(dirname "$0")/words"\n', {
-        mode: 0o755,
-    });
+    writeFileSync(join(bin, "package.json"), JSON.stringify({ name: "hyperframes", bin: { hyperframes: "cli.js" } }));
+    writeFileSync(
+        join(bin, "cli.js"),
+        'require("fs").writeFileSync(require("path").join(__dirname, "words"), process.argv.slice(2).join("\\n"));',
+    );
     const words = () => readFileSync(join(bin, "words"), "utf8").trim().split("\n");
     const byPage = await render({ dir, output, fps: 60, quality: "high" });
     assert.equal(byPage.renderer, "hyperframes");
@@ -265,7 +268,7 @@ test("bitrates and keyframes are followed, on the graphics hardware too", async 
 test("the default file name and stopping", async () => {
     const dir = page("small", "<b>hello</b>", { duration: 2 });
     const { output } = await render({ dir });
-    assert.match(output, /small\/renders\/small_\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d\.mp4$/);
+    assert.match(output, /small[\\/]renders[\\/]small_\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d\.mp4$/);
     assert.equal(hasSound(output), false);
     const stop = new AbortController();
     await assert.rejects(
