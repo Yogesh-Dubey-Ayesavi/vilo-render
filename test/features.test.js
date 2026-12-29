@@ -1,7 +1,7 @@
 // Lottie, scripts on the clock, motion blur and sound effects. What each page should show is worked out here, because
 // Chrome alone cannot say: its own screenshots have no motion blur, and a script does not wait for them.
 import assert from "node:assert/strict";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -171,4 +171,254 @@ test("effect chains and automation change the sound", async () => {
     near(grouped, low - 6, 1.5, "a group at half volume with the same filter");
     near(all, low, 1.5, "the same filter on everything");
     near(rising, plain - 9.5, 1, "a curved volume lane"); // the mean of t^8 is 1/9
+});
+
+test("page variables come from their defaults, --variables and the scenes' hosts", async () => {
+    const dir = page(
+        "variables",
+        `<b style="top:20px;left:0;height:20px;width:var(--wide);background:#fff"></b>
+        <b id="script" style="top:60px;left:0;height:20px;background:#fff"></b>
+        <b data-var-text="label" style="top:100px;left:0;font:20px/20px Arial;color:#fff">x</b>
+        <div data-composition-id="part" data-composition-src="part.html" data-start="0" data-duration="1"
+            data-variable-values='{"inner":"240px"}' style="top:140px;left:0;width:320px;height:40px"></div>
+        <script>document.getElementById("script").style.width = window.__hyperframes.getVariables().size * 10 + "px";</script>`,
+    );
+    const html = join(dir, "index.html");
+    writeFileSync(
+        html,
+        readFileSync(html, "utf8").replace(
+            "<html>",
+            `<html data-composition-variables='[{"id":"wide","type":"string","default":"100px"},{"id":"size","type":"number","default":5},{"id":"label","type":"string","default":"l"}]'>`,
+        ),
+    );
+    writeFileSync(
+        join(dir, "part.html"),
+        `<html data-composition-variables='[{"id":"inner","type":"string","default":"40px"}]'><body><div data-composition-id="part" data-width="320" data-height="40">
+        <b style="position:absolute;left:0;top:0;height:20px;width:var(--inner);background:#fff"></b></div></body></html>`,
+    );
+    const output = join(work, "variables.mp4"),
+        report = await render({ dir, output, quality, variables: { wide: "200px", label: "a longer label" } });
+    assert.equal(report.renderer, "vilo-render", report.warnings.join("; "));
+    const at = picture(output, 0),
+        end = (y) => [...Array(W).keys()].findLastIndex((x) => at(x, y) > 127); // where the white part of a row ends
+    near(end(30), 199, 1, "--variables");
+    near(end(70), 49, 1, "getVariables() and a default");
+    near(end(150), 239, 1, "the host's value for its scene");
+    assert.ok(end(110) > 60, "data-var-text");
+    await assert.rejects(
+        render({ dir, output, quality, variables: { nothing: 1 }, strictVariables: true }),
+        /"nothing", which is not a declared variable/,
+    );
+});
+
+test("3D and WebGPU pages draw each frame in their hf-seek listener", async () => {
+    // The light of each canvas is the frame's time, so a frame drawn at the wrong time shows.
+    const dir = page(
+        "seek",
+        `<canvas id="gl" width="320" height="100" style="top:0;left:0"></canvas>
+        <canvas id="gpu" width="320" height="100" style="top:120px;left:0"></canvas>
+        <script>
+            const gl = document.getElementById("gl").getContext("webgl");
+            let draw = null;
+            window.__hf = window.__hf || {};
+            window.__hf.buildReady = navigator.gpu.requestAdapter().then((a) => a.requestDevice()).then((device) => {
+                const ctx = document.getElementById("gpu").getContext("webgpu");
+                ctx.configure({ device, format: navigator.gpu.getPreferredCanvasFormat() });
+                draw = (t) => {
+                    const e = device.createCommandEncoder();
+                    e.beginRenderPass({ colorAttachments: [{ view: ctx.getCurrentTexture().createView(), loadOp: "clear", storeOp: "store", clearValue: { r: t, g: t, b: t, a: 1 } }] }).end();
+                    device.queue.submit([e.finish()]);
+                    return device.queue.onSubmittedWorkDone();
+                };
+            });
+            addEventListener("hf-seek", (e) => {
+                const t = e.detail.time;
+                gl.clearColor(t, t, t, 1);
+                gl.clear(gl.COLOR_BUFFER_BIT);
+                e.detail.waitUntil(draw(t));
+            });
+        </script>`,
+    );
+    const output = join(work, "seek.mp4"),
+        report = await render({ dir, output, quality });
+    assert.equal(report.renderer, "vilo-render", report.warnings.join("; "));
+    for (const f of [6, 15, 27]) {
+        const at = picture(output, f),
+            light = Math.round((255 * f) / 30);
+        near(at(160, 50), light, 6, `WebGL at frame ${f}`);
+        near(at(160, 170), light, 6, `WebGPU at frame ${f}`);
+    }
+});
+
+test("scripts that change shadow roots or scroll are recorded like the rest of the page", async () => {
+    const dir = page(
+        "shadow-scroll",
+        `<x-a id="a" style="top:0;left:0;width:320px;height:40px"></x-a>
+        <div id="list" style="top:60px;left:0;width:320px;height:40px;overflow:hidden">
+            <b style="display:block;height:100px"></b><b style="display:block;width:20px;height:40px;background:#fff"></b><b style="display:block;height:400px"></b>
+        </div>
+        <script>
+            // a closed shadow root, moved by the clock, and a box that the clock scrolls into view
+            const root = document.getElementById("a").attachShadow({ mode: "closed" });
+            root.innerHTML = '<i style="position:absolute;top:10px;width:20px;height:20px;background:#fff"></i>';
+            const box = root.querySelector("i"), list = document.getElementById("list"), began = performance.now();
+            requestAnimationFrame(function step(now) {
+                const t = (now - began) / 1000;
+                box.style.left = t * 200 + "px";
+                list.scrollTop = Math.min(100, t * 200);
+                requestAnimationFrame(step);
+            });
+        </script>`,
+    );
+    const output = join(work, "shadow-scroll.mp4"),
+        report = await render({ dir, output, quality });
+    assert.equal(report.renderer, "vilo-render", report.warnings.join("; "));
+    const at = picture(output, 15);
+    near(edge(at, 20), 100, 2, "moved inside a closed shadow root");
+    near(at(10, 80), 255, 3, "scrolled into view");
+    near(at(10, 62), 255, 3, "scrolled into view, at the top");
+    near(picture(output, 3)(10, 80), 0, 3, "not yet scrolled into view");
+});
+
+test("web workers run on the same clock, and draw on canvases handed to them", async () => {
+    const dir = page(
+        "worker",
+        `<canvas id="c" width="320" height="40" style="top:0;left:0"></canvas>
+        <b id="b" style="top:60px;left:0;width:20px;height:20px;background:#fff"></b>
+        <script>
+            const off = document.getElementById("c").transferControlToOffscreen(), w = new Worker("draw.js");
+            w.postMessage({ canvas: off }, [off]);
+            new Worker("count.js").onmessage = (e) => (document.getElementById("b").style.left = e.data * 10 + "px");
+        </script>`,
+    );
+    writeFileSync(
+        join(dir, "draw.js"),
+        `let g, began;
+        onmessage = (e) => { g = e.data.canvas.getContext("2d"); began = performance.now(); requestAnimationFrame(step); };
+        function step(now) { g.clearRect(0, 0, 320, 40); g.fillStyle = "#fff"; g.fillRect((now - began) / 1000 * 200, 10, 20, 20); requestAnimationFrame(step); }`,
+    );
+    writeFileSync(join(dir, "count.js"), "let n = 0; setInterval(() => postMessage(++n), 100);");
+    const output = join(work, "worker.mp4"),
+        again = join(work, "worker2.mp4"),
+        report = await render({ dir, output, quality });
+    assert.equal(report.renderer, "vilo-render", report.warnings.join("; "));
+    const at = picture(output, 15);
+    near(edge(at, 20), 100, 5, "drawn by a worker on an offscreen canvas");
+    near(edge(at, 70), 50, 1, "moved by a worker's timer"); // five ticks of 100 ms by half a second
+    await render({ dir, output: again, quality });
+    assert.equal(similarity(output, again).worst, 1, "two renders differ");
+});
+
+test("shader transitions are drawn by the page each frame, as HyperFrames asks HyperShader to", async () => {
+    // A stand-in for HyperShader that keeps its side of the bargain: it wraps window.__hf.seek, and draws the
+    // transition's progress when asked to resolve. Real HyperShader needs its package, which tests cannot fetch.
+    const dir = page(
+        "shader",
+        `<canvas id="c" width="320" height="240" style="top:0;left:0;display:none"></canvas>
+        <script>
+            const HyperShader = { ready: window.__HF_VIRTUAL_TIME__ && window.__HF_PAGE_SIDE_COMPOSITING__ };
+            const c = document.getElementById("c"), g = c.getContext("2d");
+            let at = 0;
+            const wrap = setInterval(() => {
+                const seek = window.__hf && window.__hf.seek;
+                if (typeof seek !== "function") return;
+                clearInterval(wrap);
+                window.__hf.seek = (t) => { seek(t); at = t; c.style.display = "none"; window.__hf_page_composite_pending = t >= 0.2 && t < 0.8; };
+            }, 50);
+            window.__hf_page_composite_prepare = async () => true;
+            window.__hf_page_composite_resolve = () => {
+                const light = Math.round(((at - 0.2) / 0.6) * 255);
+                g.fillStyle = HyperShader.ready ? "rgb(" + light + "," + light + "," + light + ")" : "red";
+                g.fillRect(0, 0, 320, 240);
+                c.style.display = "block";
+            };
+        </script>`,
+    );
+    const output = join(work, "shader.mp4"),
+        report = await render({ dir, output, quality });
+    assert.equal(report.renderer, "vilo-render", report.warnings.join("; "));
+    near(picture(output, 3)(160, 120), 0, 4, "before the transition");
+    for (const f of [9, 15, 21])
+        near(picture(output, f)(160, 120), Math.round(((f / 30 - 0.2) / 0.6) * 255), 6, `frame ${f}`);
+    near(picture(output, 27)(160, 120), 0, 4, "after the transition");
+});
+
+test("colour grading of images and footage comes from HyperFrames' runtime, made once into a table", async () => {
+    // A stand-in for HyperFrames' runtime that grades as the real one does, into a canvas beside each picture:
+    // "invert" changes each pixel by itself, "vignette" darkens by the distance from the middle.
+    const hyperframes = join(work, "hf-grading"),
+        dist = join(hyperframes, "node_modules/hyperframes/dist");
+    mkdirSync(dist, { recursive: true });
+    writeFileSync(join(dist, "fontLocalizeCli.js"), 'import { injectDeterministicFontFaces } from "./fonts.js";');
+    writeFileSync(join(dist, "fonts.js"), "export const injectDeterministicFontFaces = (html) => html;");
+    writeFileSync(
+        join(dist, "hyperframe.runtime.iife.js"),
+        `(async () => {
+            for (const el of document.querySelectorAll("img[data-color-grading]")) {
+                await el.decode();
+                const kind = JSON.parse(el.getAttribute("data-color-grading")).preset;
+                const c = document.createElement("canvas"), w = (c.width = el.naturalWidth), h = (c.height = el.naturalHeight);
+                const g = c.getContext("2d");
+                g.drawImage(el, 0, 0);
+                const d = g.getImageData(0, 0, w, h);
+                for (let p = 0; p < d.data.length; p += 4)
+                    for (let k = 0; k < 3; k++) {
+                        const i = p / 4, x = i % w, y = Math.floor(i / w), far = Math.hypot(x / w - 0.5, y / h - 0.5);
+                        d.data[p + k] = kind === "invert" ? 255 - d.data[p + k] : d.data[p + k] * (1 - far);
+                    }
+                g.putImageData(d, 0, 0);
+                c.id = "__hf_color_grading_" + el.id;
+                el.after(c);
+            }
+        })();`,
+    );
+    const make = (name, kind) => {
+        const dir = page(
+            name,
+            `<video src="grey.mp4" muted data-start="0" data-duration="1" style="top:0;left:0;width:160px;height:120px" data-color-grading='{"preset":"invert"}'></video>
+            <img src="grey.png" style="top:120px;left:0;width:160px;height:120px" data-color-grading='{"preset":"${kind}"}'>
+            <img src="grey.png" style="top:120px;left:160px;width:160px;height:120px">`,
+        );
+        tool("ffmpeg", [
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=0x404040:s=160x120:d=1:r=30",
+            "-pix_fmt",
+            "yuv420p",
+            join(dir, "grey.mp4"),
+        ]);
+        tool("ffmpeg", [
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=0x404040:s=160x120",
+            "-frames:v",
+            "1",
+            join(dir, "grey.png"),
+        ]);
+        return dir;
+    };
+    const output = join(work, "grading.mp4"),
+        report = await render({ dir: make("grading", "invert"), output, quality, hyperframes });
+    assert.equal(report.renderer, "vilo-render", report.warnings.join("; "));
+    const at = picture(output, 15);
+    near(at(80, 60), 255 - 64, 6, "graded footage");
+    near(at(80, 180), 255 - 64, 6, "graded image");
+    near(at(240, 180), 64, 6, "an image without grading");
+    // a vignette looks at where a pixel is, which no table can say
+    await assert.rejects(
+        render({
+            dir: make("vignette", "vignette"),
+            output: join(work, "vignette.mp4"),
+            quality,
+            hyperframes,
+            fallback: false,
+        }),
+        /vignettes/,
+    );
 });

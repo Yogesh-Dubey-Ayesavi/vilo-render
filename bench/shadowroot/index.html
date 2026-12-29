@@ -1,0 +1,18 @@
+<!doctype html>
+<style>body{margin:0;background:#101820}x-a,x-b{position:absolute;left:0;width:640px;height:100px;display:block}</style>
+<div data-composition-id="main" data-start="0" data-duration="1" data-width="640" data-height="480">
+<x-a id="a" style="top:20px" data-start="0" data-duration="1"></x-a>
+<x-b id="b" style="top:200px" data-start="0" data-duration="1"></x-b>
+</div>
+<script>
+// a closed root moved by the clock
+const ra = document.getElementById("a").attachShadow({ mode: "closed" });
+ra.innerHTML = `<style>i{position:absolute;top:20px;width:60px;height:60px;background:#e63b2e;border-radius:10px}</style><i></i><span style="position:absolute;left:400px;top:30px;font:700 30px sans-serif;color:#fff">0</span>`;
+const box = ra.querySelector("i"), num = ra.querySelector("span"), t0 = performance.now();
+requestAnimationFrame(function step(now) { const t = (now - t0) / 1000; box.style.left = t * 300 + "px"; num.textContent = Math.round(t * 100); requestAnimationFrame(step); });
+// an open root moved by a timeline
+const rb = document.getElementById("b").attachShadow({ mode: "open" });
+rb.innerHTML = `<i style="position:absolute;top:20px;left:0;width:60px;height:60px;background:#2ea8e6"></i>`;
+const blue = rb.querySelector("i");
+window.__timelines = { main: { duration: () => 1, pause() {}, seek(t) { blue.style.transform = "translateX(" + t * 500 + "px)"; }, totalTime(t) { this.seek(t); } } };
+</script>

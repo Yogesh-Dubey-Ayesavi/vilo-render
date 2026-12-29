@@ -28,6 +28,7 @@ import { unsupported, usesClock } from "./features.js";
 import { withFonts } from "./fonts.js";
 import * as footage from "./footage.js";
 import { findPackage, handOver } from "./hyperframes.js";
+import * as grading from "./grading.js";
 import { build, buildVulkan } from "./native.js";
 import { frameRate, needsHyperframes, settings } from "./options.js";
 import { listFonts, outlines } from "./outlines.js";
@@ -86,8 +87,10 @@ async function findGpu(programs, folder, opt) {
     return { gpu: null, problem: problems.join("; ") || "none was found" };
 }
 
-// Software drawing always: it is what a server has, and it gives the same picture everywhere.
-const launch = (executablePath, viewport) =>
+// Software drawing always: it is what a server has, and it gives the same picture everywhere. A page that draws with
+// WebGPU gets SwiftShader's Vulkan, and Chrome's compositor on SwiftShader too, which is the only way WebGPU's
+// pictures reach a screenshot.
+const launch = (executablePath, viewport, { webgpu = false, drawElement = false } = {}) =>
     puppeteer.launch({
         executablePath,
         headless: "shell",
@@ -99,7 +102,11 @@ const launch = (executablePath, viewport) =>
             "--use-gl=angle",
             "--use-angle=swiftshader",
             "--enable-unsafe-swiftshader",
-            "--disable-gpu-compositing",
+            ...(webgpu ? ["--enable-unsafe-webgpu", "--use-vulkan=swiftshader"] : ["--disable-gpu-compositing"]),
+            // HyperShader draws its two scenes into a canvas with drawElementImage, as it does in HyperFrames
+            ...(webgpu || drawElement
+                ? [`--enable-features=${[webgpu && "Vulkan", drawElement && "CanvasDrawElement"].filter(Boolean)}`]
+                : []),
             "--disable-frame-rate-limit", // a screenshot does not wait for the next tick of a 60 fps clock
             "--disable-gpu-vsync",
             "--font-render-hinting=none",
@@ -192,8 +199,9 @@ async function work(opt, mark, note, notes, cleanup) {
         deviceScaleFactor: 1,
     };
     const browsers = [];
+    const want = { webgpu: false, drawElement: false };
     const openChrome = async () => {
-        const browser = await launch(opt.chrome || findChrome(), viewport);
+        const browser = await launch(opt.chrome || findChrome(), viewport, want);
         browsers.push(browser);
         return browser;
     };
@@ -209,25 +217,39 @@ async function work(opt, mark, note, notes, cleanup) {
     };
     cleanup.push(closeChrome);
     signal?.addEventListener("abort", closeChrome, { once: true });
-    const browser = await openChrome();
+    let browser = await openChrome();
     signal?.throwIfAborted();
-    const whole = await assemble(html, project, browser, server.address),
+    const whole = await assemble(html, project, browser, server.address, {
+            given: opt.variables,
+            strict: opt.strictVariables,
+        }),
         unable = unsupported(whole.sources, project);
     if (unable.length) throw new NeedsHyperframes(unable);
+    const uses = (re) => whole.sources.some((text) => re.test(text));
+    const shader = uses(/\bHyperShader\b/);
+    want.webgpu = uses(/\bnavigator\s*\.\s*gpu\b|getContext\(\s*["']webgpu|data-requires-webgpu/);
+    want.drawElement = shader;
+    if (want.webgpu || want.drawElement) {
+        await closeChrome();
+        browser = await openChrome();
+    }
     html = await withFonts(whole.html, opt.dist, note);
     // HyperFrames adds the same rule. Without a <head> the browser makes one for the first <style> it meets.
     const top = /<head[^>]*>/i.test(html) ? /<head[^>]*>/i : /^\s*(<!doctype[^>]*>)?\s*(<html[^>]*>)?/i;
     html = html.replace(top, (tag) => tag + "<style>html,body,*{text-rendering:geometricPrecision}</style>");
     server.show(html);
     let clocked = usesClock(whole.sources, project);
+    // the page's own files, not what assemble.js adds to join its parts
+    const hasTimeline = whole.sources.some((text) => text.includes("__timelines"));
+    let graded = null; // HyperFrames' colour gradings, as tables
     const openPage = async (browser) => {
         const page = await browser.newPage();
-        await page.evaluateOnNewDocument(clock, { run: clocked, now: began });
+        await page.evaluateOnNewDocument(clock, { run: clocked, now: began, shader });
         page.on("pageerror", (e) => note("page error: " + String(e.message || e).slice(0, 200)));
         await page.goto(server.address, { waitUntil: "load", timeout: opt.pageTimeout });
         if (clocked || /lottie/i.test(html))
             await page.waitForNetworkIdle({ idleTime: 100, timeout: 10000 }).catch(() => {});
-        if (clocked && html.includes("__timelines"))
+        if (clocked && hasTimeline)
             // the page may build its timeline in a timer, and only we move those
             await page.evaluate(async (limit) => {
                 const empty = () => !Object.keys(window.__timelines ?? {}).length;
@@ -236,7 +258,7 @@ async function work(opt, mark, note, notes, cleanup) {
                     await new Promise((r) => window.__clock.frame(r));
                 }
             }, opt.timelineTimeout);
-        if (html.includes("__timelines"))
+        if (hasTimeline)
             await page
                 .waitForFunction("window.__timelines && Object.keys(window.__timelines).length > 0", {
                     timeout: opt.timelineTimeout,
@@ -250,11 +272,48 @@ async function work(opt, mark, note, notes, cleanup) {
                                 .join(""),
                     );
                 });
+        // a 3D or generative page may build itself first (HyperFrames' window.__hf.buildReady)
+        const built = page.evaluate(async () => {
+            // a promise, or an object of promises by name; and HyperShader's captures of its scenes
+            const ready = window.__hf?.buildReady;
+            await Promise.all(ready && typeof ready.then !== "function" ? Object.values(ready) : [ready]);
+            await window.__hf?.shaderTransitionsReady;
+            // HyperShader looks for window.__hf.seek in a timer, which moves on the page's clock
+            for (let i = 0; window.__HF_PAGE_SIDE_COMPOSITING__ && window.__hf.seek?.vilo && i < 600; i++) {
+                await window.__clock.setup?.();
+                await new Promise((r) => window.__clock.frame(r));
+            }
+            return true;
+        });
+        let timer;
+        const late = new Promise((r) => (timer = setTimeout(r, opt.timelineTimeout, false)));
+        const done = await Promise.race([built, late]);
+        clearTimeout(timer); // or the process waits for it before it ends
+        if (!done) throw new Error("the page's window.__hf.buildReady did not finish");
         await page.evaluate(async () => {
             for (const i of document.images) i.loading = "eager";
             await document.fonts.ready;
             await Promise.all([...document.images].map((i) => i.decode().catch(() => {})));
         });
+        const grades = await page.evaluate(() => [
+            ...new Set(
+                [...document.querySelectorAll("img[data-color-grading], video[data-color-grading]")].map((e) =>
+                    e.getAttribute("data-color-grading"),
+                ),
+            ),
+        ]);
+        if (grades.length) {
+            if (!graded) {
+                const runtime = grading.findRuntime(opt.dist);
+                if (!runtime) throw new NeedsHyperframes(["colour grading, whose colours come from HyperFrames"]);
+                const at = Date.now();
+                graded = await grading.bake(browser, server.address, grades, runtime);
+                if (graded.spatial.length)
+                    throw new NeedsHyperframes(["colour grading with vignettes, grain or other effects"]);
+                mark(`made ${grades.length} colour grading table(s) in ${seconds(Date.now() - at)} s`, 0.03);
+            }
+            await grading.applyInPage(page, graded.tables);
+        }
         await page.addScriptTag({ path: PAGE_SCRIPT });
         if (clocked) await page.addScriptTag({ path: TAPE_SCRIPT });
         const ready = await page.evaluate(async () => {
@@ -313,7 +372,15 @@ async function work(opt, mark, note, notes, cleanup) {
             try {
                 const file = onDisk(v.src);
                 if (!file) return { unsupported: "file not found: " + shortName(v.src) };
-                return { ...(await footage.probe(file)), file };
+                const meta = { ...(await footage.probe(file)), file };
+                if (!v.grade || meta.unsupported) return meta;
+                // a graded copy, made once, read like any other footage
+                const name = `graded-${v.i}`,
+                    cube = join(tmp, name + ".cube"),
+                    copy = join(tmp, name + ".mp4");
+                grading.writeCube(graded.tables.get(v.grade), cube);
+                await grading.gradeFootage(meta, cube, copy, signal);
+                return { ...(await footage.probe(copy)), file: copy };
             } catch (e) {
                 return { unsupported: String(e.message).slice(0, 100) };
             }

@@ -1,0 +1,13 @@
+<!doctype html>
+<style>body{margin:0;background:#101820}.list{position:absolute;left:20px;width:280px;height:400px;overflow:hidden;background:#1d2a36}
+.list p{margin:0;height:50px;font:700 28px/50px sans-serif;color:#fff;border-bottom:1px solid #345}</style>
+<div data-composition-id="main" data-start="0" data-duration="1" data-width="640" data-height="480">
+<div class="list" id="a" style="top:40px" data-start="0" data-duration="1"></div>
+<div class="list" id="b" style="top:40px;left:340px" data-start="0" data-duration="1"></div>
+</div>
+<script>
+for (const id of ["a", "b"]) for (let i = 0; i < 40; i++) { const p = document.createElement("p"); p.textContent = id + " line " + i; document.getElementById(id).append(p); }
+const a = document.getElementById("a"), b = document.getElementById("b"), t0 = performance.now();
+requestAnimationFrame(function step(now) { a.scrollTop = (now - t0) / 1000 * 900; requestAnimationFrame(step); });
+window.__timelines = { main: { duration: () => 1, pause() {}, seek(t) { b.scrollTo(0, t * 1200); }, totalTime(t) { this.seek(t); } } };
+</script>

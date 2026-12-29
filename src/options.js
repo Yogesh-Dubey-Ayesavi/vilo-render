@@ -3,6 +3,7 @@
 //   no effect   it only tunes how HyperFrames captures frames with Chrome, so there is nothing to change here
 //   hyperframes the whole render is passed to HyperFrames, or refused when that is not possible
 // A function decides from the value.
+import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 
 const native = "native",
@@ -41,9 +42,9 @@ export const OPTIONS = {
     docker: ["boolean", on, "Render inside Docker"],
     background: ["boolean", on, "Keep rendering after the command returns"],
     resolution: ["string", theirs, "Scale the output, such as 4k"],
-    variables: ["string", theirs, "Values for the page's variables, as JSON"],
-    "variables-file": ["string", theirs, "The same, from a file"],
-    "strict-variables": ["boolean", on, "Stop on unknown variables"],
+    variables: ["string", native, "Values for the page's variables, as JSON"],
+    "variables-file": ["string", native, "The same, from a file"],
+    "strict-variables": ["boolean", native, "Stop on unknown variables"],
     batch: ["string", theirs, "Render once for each row of a file"],
     "batch-concurrency": ["string", theirs, "Rows to render at once"],
     "batch-fail-fast": ["boolean", on, "Stop the batch at the first failure"],
@@ -91,8 +92,9 @@ export const OWN = {
 
 export const QUALITY = {
     draft: ["ultrafast", 28],
-    looks: ["faster", 16],
-    standard: ["faster", 18],
+    // veryfast: encoding is most of the work, and it is about 30% quicker than faster for a picture that measures the same
+    looks: ["veryfast", 16],
+    standard: ["veryfast", 18],
     delivery: ["fast", 15],
     high: ["fast", 15],
 };
@@ -167,6 +169,24 @@ const bitrate = (name, value) => {
 };
 
 /** Checks the values this engine uses and fills in the defaults. */
+/** The values given for the page's variables, as an object; null when none were given. */
+function variables(o) {
+    if (o.variables !== undefined && o.variablesFile !== undefined)
+        throw new Error("--variables and --variables-file cannot be used together");
+    let given = o.variables;
+    if (o.variablesFile !== undefined) given = readFileSync(o.variablesFile, "utf8");
+    if (given === undefined) return null;
+    if (typeof given === "string")
+        try {
+            given = JSON.parse(given);
+        } catch {
+            throw new Error(`--variables${o.variablesFile ? "-file" : ""} is not valid JSON`);
+        }
+    if (!given || typeof given !== "object" || Array.isArray(given))
+        throw new Error('--variables must be a JSON object, such as {"headline": "Hello"}');
+    return given;
+}
+
 export function settings(o) {
     if (o.crf !== undefined && o.videoBitrate !== undefined)
         throw new Error("--crf and --video-bitrate cannot be used together");
@@ -197,6 +217,8 @@ export function settings(o) {
         gpu: o.gpu ?? (software.length ? false : undefined), // these are x264's own, so they choose the CPU
         chrome: o.chrome,
         hyperframes: o.hyperframes,
+        variables: variables(o),
+        strictVariables: !!o.strictVariables,
     };
     if (!s.motionBlur && o.pageMotionBlur !== "off")
         throw new Error(`--page-motion-blur can only be off, not "${o.pageMotionBlur}"`);

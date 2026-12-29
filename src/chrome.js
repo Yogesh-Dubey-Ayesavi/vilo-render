@@ -12,7 +12,10 @@ export function findChrome() {
         return chosen;
     }
     for (const cache of [".cache/hyperframes/chrome", ".cache/puppeteer"]) {
-        const found = globSync(join(homedir(), cache, "chrome-headless-shell/*/*/chrome-headless-shell")).sort(newest);
+        // Windows' file is chrome-headless-shell.exe, and patterns take / there too
+        const name = process.platform === "win32" ? "chrome-headless-shell.exe" : "chrome-headless-shell";
+        const pattern = join(homedir(), cache, "chrome-headless-shell/*/*", name).replaceAll("\\", "/");
+        const found = globSync(pattern).sort(newest);
         if (found.length) return found[0];
     }
     throw new Error(
