@@ -1,8 +1,17 @@
 // Serves the project to Chrome. Footage is never sent: the native program decodes it, and Chrome only sees still pictures.
-import { createReadStream, existsSync, mkdirSync, renameSync, statSync, writeFileSync } from "node:fs";
+import {
+    createReadStream,
+    createWriteStream,
+    existsSync,
+    mkdirSync,
+    renameSync,
+    statSync,
+    writeFileSync,
+} from "node:fs";
 import { createServer } from "node:http";
 import { homedir } from "node:os";
 import { extname, join, resolve, sep } from "node:path";
+import { pipeline } from "node:stream/promises";
 
 const TYPES = {
     ".html": "text/html",
@@ -19,6 +28,7 @@ const TYPES = {
     ".woff": "font/woff",
     ".ttf": "font/ttf",
     ".json": "application/json",
+    ".wasm": "application/wasm",
 };
 const MEDIA = /\.(mp4|webm|mov|m4v|wav|mp3|m4a|aac)$/i;
 const CDN = /https:\/\/cdn\.jsdelivr\.net\/[^"'\s)]+\.js/g;
@@ -48,6 +58,15 @@ export async function serve(project, work, note) {
             if (path === "/" || path === "/index.html") {
                 reply.setHeader("content-type", "text/html; charset=utf-8");
                 return reply.end(html);
+            }
+            if (path === "/__empty") {
+                reply.setHeader("content-type", "text/html; charset=utf-8");
+                return reply.end("<!doctype html>");
+            }
+            if (request.method === "PUT") {
+                const [, name] = /^\/__tmp\/([\w-]+\.f32)$/.exec(path); // sound that Chrome has worked on
+                await pipeline(request, createWriteStream(join(work, name)));
+                return reply.end();
             }
             let file;
             if (path.startsWith("/__cdn/"))

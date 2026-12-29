@@ -106,6 +106,7 @@ struct Op {
     int mask = -1;
     Mat mm;
     vector<Op> kids;
+    char how = 0;  // for an average: see plan()
 };
 
 struct Frame {
@@ -307,6 +308,132 @@ static void use(Pic& p, int f) {
     p.last = f;
 }
 
+// Whether b is the same drawing as a, moved by dx, dy. The first thing that is compared sets dx and dy.
+struct Moved {
+    double dx = 0, dy = 0;
+    bool known = false;
+
+    bool by(double x, double y) {
+        if (!known) {
+            dx = x;
+            dy = y;
+            known = true;
+        }
+        return fabs(x - dx) < .02 && fabs(y - dy) < .02;
+    }
+
+    bool same(const Mat& a, const Mat& b, const double* p = 0, const double* q = 0) {
+        if (!a.affine() || !b.affine())
+            return false;
+        for (int i : {0, 1, 3, 4, 8})
+            if (fabs(a.m[i] - b.m[i]) > 2e-5)
+                return false;
+        if (p && (fabs(p[2] - q[2]) > .01 || fabs(p[3] - q[3]) > .01))
+            return false;
+        double x, y, X, Y;
+        a.at(p ? p[0] : 0, p ? p[1] : 0, x, y);
+        b.at(q ? q[0] : 0, q ? q[1] : 0, X, Y);
+        return by(X - x, Y - y);
+    }
+
+    bool same(const vector<Clip>& a, const vector<Clip>& b) {
+        if (a.size() != b.size())
+            return false;
+        for (size_t i = 0; i < a.size(); i++) {
+            const Clip &c = a[i], &d = b[i];
+            const bool r = c.k == 'r';
+            if (c.k != d.k || c.p != d.p || !same(c.m, d.m, r ? c.r : 0, r ? d.r : 0))
+                return false;
+            for (int k = 0; r && k < 8; k++)
+                if (fabs(c.q[k] - d.q[k]) > .01)
+                    return false;
+        }
+        return true;
+    }
+
+    bool same(const vector<Op>& a, const vector<Op>& b) {
+        if (a.size() != b.size())
+            return false;
+        for (size_t i = 0; i < a.size(); i++) {
+            const Op &o = a[i], &u = b[i];
+            if (o.k != u.k || o.id != u.id || o.src != u.src || o.alpha != u.alpha || o.blend != u.blend ||
+                o.mask != u.mask || o.f.size() != u.f.size() || o.k == 'A' || o.k == 'D')
+                return false;
+            if (o.k == 'B' && memcmp(o.rgb, u.rgb, sizeof o.rgb))
+                return false;
+            for (size_t k = 0; k < o.f.size(); k++)
+                if (o.f[k].k != u.f[k].k || memcmp(o.f[k].v, u.f[k].v, sizeof o.f[k].v))
+                    return false;
+            const bool r = o.k == 'V' || o.k == 'B';
+            if (o.k != 'G' && !same(o.m, u.m, r ? o.r : 0, r ? u.r : 0))
+                return false;
+            if ((o.mask >= 0 && !same(o.mm, u.mm)) || !same(o.c, u.c) || !same(o.kids, u.kids))
+                return false;
+        }
+        return true;
+    }
+};
+
+static bool sameClip(const Clip& a, const Clip& b) {
+    return a.k == b.k && a.p == b.p && !memcmp(a.m.m, b.m.m, sizeof a.m.m) &&
+           (a.k != 'r' || (!memcmp(a.r, b.r, sizeof a.r) && !memcmp(a.q, b.q, sizeof a.q)));
+}
+
+#ifdef VULKAN
+static bool averages(const vector<Op>& ops) {
+    return std::any_of(ops.begin(), ops.end(), [](const Op& o) { return o.k == 'A' || averages(o.kids); });
+}
+#endif
+
+// Whether drawing these needs what is already there.
+static bool overWhatIsThere(const vector<Op>& ops) {
+    for (const Op& o : ops)
+        if (o.k == 'D' || (o.k == 'G' && o.blend != "normal") ||
+            ((o.k == 'A' || o.k == 'S') && overWhatIsThere(o.kids)))
+            return true;
+    return false;
+}
+
+// Finds the cheapest way to average the views of A. how: 'b' each view is drawn over a copy of what is there,
+// 's' the views are one drawing in several places, 'p' they are one picture, 0 anything else.
+// For 's' a view's r has its place. Clips that do not move are taken out of the views and put on A.
+static void plan(Op& o) {
+    o.how = 0;
+    if (o.kids.empty())
+        return;
+    if (overWhatIsThere(o.kids)) {
+        o.how = 'b';
+        return;
+    }
+    for (;;) {
+        const Op& first = o.kids[0];
+        if (first.kids.empty() || first.kids[0].c.empty())
+            break;
+        const Clip c = first.kids[0].c[0];
+        bool all = true;
+        for (const Op& v : o.kids)
+            for (const Op& u : v.kids)
+                all = all && !u.c.empty() && sameClip(u.c[0], c);
+        if (!all)
+            break;
+        o.c.push_back(c);
+        for (Op& v : o.kids)
+            for (Op& u : v.kids)
+                u.c.erase(u.c.begin());
+    }
+    bool shifts = true, one = true;
+    const vector<Op>& a = o.kids[0].kids;
+    for (Op& v : o.kids) {
+        Moved q;
+        shifts = shifts && q.same(a, v.kids);
+        v.r[0] = q.dx;
+        v.r[1] = q.dy;
+        one = one && v.kids.size() == 1 && v.kids[0].k == 'P' && v.kids[0].c.empty() && v.kids[0].m.affine() &&
+              v.kids[0].id == a[0].id && v.kids[0].alpha == a[0].alpha;
+    }
+    o.how = shifts ? 's' : one ? 'p' : 0;
+}
+
 static void readOps(Tok& t, vector<Op>& out, int f) {
     for (;;) {
         while (*t.p == '\n' || *t.p == ' ')
@@ -368,6 +495,13 @@ static void readOps(Tok& t, vector<Op>& out, int f) {
                 use(*S.pics[o.mask], f);
             }
             readOps(t, o.kids, f);
+        } else if (k == "A") {  // the average of several views, for motion blur
+            o.kids.resize(t.i());
+            for (Op& v : o.kids) {
+                v.k = 'S';
+                readOps(t, v.kids, f);
+            }
+            plan(o);
         } else
             die("unknown operation " + k);
         out.push_back(std::move(o));
@@ -1868,7 +2002,12 @@ static Region opBounds(const vector<Op>& ops, Region R) {
             bounds(o.m, 0, 0, S.pics[o.id]->w, S.pics[o.id]->h, a, b, c, d);
         else if (o.k == 'V' || o.k == 'B')
             bounds(o.m, o.r[0], o.r[1], o.r[2], o.r[3], a, b, c, d);
-        else if (o.k == 'G') {
+        else if (o.k == 'A' || o.k == 'S') {
+            Region q = opBounds(o.kids, R);
+            if (q.empty())
+                continue;
+            a = q.x0, b = q.y0, c = q.x1, d = q.y1;
+        } else if (o.k == 'G') {
             double p = filterPad(o.f);
             Region q = opBounds(o.kids, {(int)(R.x0 - p), (int)(R.y0 - p), (int)(R.x1 + p), (int)(R.y1 + p)});
             a = q.x0 - p;
@@ -1890,7 +2029,267 @@ static Region opBounds(const vector<Op>& ops, Region R) {
     return u;
 }
 
-static void draw(Lay& D, const vector<Op>& ops, const Job& j, Region R, size_t from = 0) {
+static void draw(Lay& D, const vector<Op>& ops, const Job& j, Region R, size_t from = 0);
+
+static void addTo(u16* R_ d, const u8* R_ s, int n) {
+    for (int i = 0; i < n; i++)
+        d[i] += s[i];
+}
+
+// Adds one row of a picture to four sums for each pixel; the same as sampleRow, but it never leaves the sums.
+static void addRow(const Pic& p, const Mat& I, int y, int a, int b, u16* R_ o) {
+    typedef u8 Two __attribute__((vector_size(8)));
+    typedef u16 Wide __attribute__((vector_size(16)));
+    typedef u16 One __attribute__((vector_size(8)));
+    const int w = p.w, h = p.h;
+    const double u0 = I.m[0] * (a + .5) + I.m[1] * (y + .5) + I.m[2] - .5,
+                 v0 = I.m[3] * (a + .5) + I.m[4] * (y + .5) + I.m[5] - .5, du = I.m[0], dv = I.m[3];
+    double s = 0, e = b - a;
+    auto cut = [&](double q0, double dq, double hi) {
+        if (fabs(dq) < 1e-9) {
+            if (q0 <= -1 || q0 >= hi)
+                e = 0;
+            return;
+        }
+        double t0 = (-1 - q0) / dq, t1 = (hi - q0) / dq;
+        if (t0 > t1)
+            std::swap(t0, t1);
+        s = max(s, floor(t0));
+        e = min(e, ceil(t1) + 1);
+    };
+    cut(u0, du, w);
+    cut(v0, dv, h);
+    if (e <= s)
+        return;
+    const u32* px = p.px.data();
+    auto get = [&](int x, int yy) -> u32 {
+        return (unsigned)x < (unsigned)w && (unsigned)yy < (unsigned)h ? px[(size_t)yy * w + x] : 0;
+    };
+    int64_t U = llround((u0 + s * du) * 65536), V = llround((v0 + s * dv) * 65536);
+    const int64_t dU = llround(du * 65536), dV = llround(dv * 65536);
+    o += 4 * (int)s;
+    for (int i = (int)s, end = (int)e; i < end; i++, U += dU, V += dV, o += 4) {
+        const int x = (int)(U >> 16), yy = (int)(V >> 16);
+        const u16 f = (U >> 8) & 255, g = (V >> 8) & 255;
+        u32 q[4];
+        if (x >= 0 && yy >= 0 && x + 1 < w && yy + 1 < h) {
+            const u32* r = px + (size_t)yy * w + x;
+            memcpy(q, r, 8);
+            memcpy(q + 2, r + w, 8);
+        } else
+            q[0] = get(x, yy), q[1] = get(x + 1, yy), q[2] = get(x, yy + 1), q[3] = get(x + 1, yy + 1);
+        if (!(q[0] | q[1] | q[2] | q[3]))
+            continue;
+        Two t, u;
+        memcpy(&t, q, 8);
+        memcpy(&u, q + 2, 8);
+        const u16 F = 256 - f, G = 256 - g;
+        const Wide k = {F, F, F, F, f, f, f, f};
+        const Wide m = ((__builtin_convertvector(t, Wide) * G + __builtin_convertvector(u, Wide) * g + 128) >> 8) * k;
+        One l, r, d;
+        memcpy(&l, &m, 8);
+        memcpy(&r, (const char*)&m + 8, 8);
+        memcpy(&d, o, 8);
+        d += (l + r + 128) >> 8;
+        memcpy(o, &d, 8);
+    }
+}
+
+// One picture in several places, turned or scaled: every row is the average of its rows in all views.
+static void averagePicture(Lay& sum, const Op& o) {
+    struct View {
+        Pic* p;
+        Mat I;
+        int x0, y0, x1, y1;
+    };
+
+    static thread_local vector<View> views;
+    static thread_local vector<u16> store;
+    views.clear();
+    Pic& p0 = *S.pics[o.kids[0].kids[0].id];
+    if (p0.inks) {
+        std::lock_guard<std::mutex> g(p0.mu);
+        if (p0.px.empty())
+            inkPicture(*p0.inks, p0.w, p0.h, p0.px);
+    }
+    for (const Op& v : o.kids) {
+        const Mat& m = v.kids[0].m;
+        double a, b, c, d;
+        bounds(m, 0, 0, p0.w, p0.h, a, b, c, d);
+        View q;
+        q.p = mip(p0, levelFor(scaleOf(m, p0.w / 2., p0.h / 2.)));
+        q.I = inv(m);
+        for (int i = 0; i < 3; i++)
+            q.I.m[i] *= (double)q.p->w / p0.w, q.I.m[3 + i] *= (double)q.p->h / p0.h;
+        q.x0 = max(sum.x, (int)floor(max(-1e8, a)) - 1);
+        q.y0 = max(sum.y, (int)floor(max(-1e8, b)) - 1);
+        q.x1 = min(sum.x + sum.w, (int)ceil(min(1e8, c)) + 1);
+        q.y1 = min(sum.y + sum.h, (int)ceil(min(1e8, d)) + 1);
+        if (q.x1 > q.x0 && q.y1 > q.y0)
+            views.push_back(q);
+    }
+    const int n = sum.w;
+    const u32 k = (65536 + o.kids.size() / 2) / o.kids.size();
+    store.resize(8 * (size_t)n);
+    if ((int)T.w[0].size() < 2 * n)
+        T.w[0].resize(2 * n), T.w[1].resize(2 * n);
+    u32* px = T.w[0].data();
+    for (int y = 0; y < sum.h; y += 2) {
+        memset(store.data(), 0, 16 * (size_t)n);
+        for (const View& v : views)
+            for (int r = 0; r < 2; r++)
+                if (sum.y + y + r >= v.y0 && sum.y + y + r < v.y1)
+                    addRow(*v.p, v.I, sum.y + y + r, v.x0, v.x1, &store[4 * (size_t)(r * n + v.x0 - sum.x)]);
+        u8* R_ d = (u8*)px;
+        const u16* R_ s = store.data();
+        for (int i = 0; i < 8 * n; i++)
+            d[i] = (u8)min(255u, (s[i] * k + 32768) >> 16);
+        const size_t q = (size_t)y * sum.s, c = (size_t)(y / 2) * sum.cs;
+        pack(px, px + n, n, sum.Y + q, sum.Y + q + sum.s, sum.A + q, sum.A + q + sum.s, sum.U + c, sum.V + c,
+             sum.C + c);
+    }
+}
+
+// Copies what D and L both cover from one to the other. A frame has no opacity of its own.
+static void copyLay(Lay& D, const Lay& L) {
+    const int x0 = max(L.x, D.x), x1 = min(L.x + L.w, D.x + D.w), n = x1 - x0;
+    for (int y = max(L.y, D.y); n > 0 && y < min(L.y + L.h, D.y + D.h); y++) {
+        const size_t d = (size_t)(y - D.y) * D.s + x0 - D.x, s = (size_t)(y - L.y) * L.s + x0 - L.x;
+        memcpy(D.Y + d, L.Y + s, n);
+        if (D.A && L.A)
+            memcpy(D.A + d, L.A + s, n);
+        else if (D.A)
+            memset(D.A + d, 255, n);
+        if (y & 1)
+            continue;
+        const size_t e = (size_t)((y - D.y) / 2) * D.cs + (x0 - D.x) / 2,
+                     c = (size_t)((y - L.y) / 2) * L.cs + (x0 - L.x) / 2;
+        memcpy(D.U + e, L.U + c, n / 2);
+        memcpy(D.V + e, L.V + c, n / 2);
+        if (D.A && L.A)
+            memcpy(D.C + e, L.C + c, n / 2);
+        else if (D.A)
+            memset(D.C + e, 255, n / 2);
+    }
+}
+
+// Draws every view and puts their average on D.
+static void drawAverage(Lay& D, const Op& o, const Job& j, Region R) {
+    if (!o.c.empty()) {
+        const Cov C(o.c, R.x0, R.y0, R.x1, R.y1);
+        R = {max(R.x0, C.x0), max(R.y0, C.y0), min(R.x1, C.x1), min(R.y1, C.y1)};
+        if (R.empty())
+            return;
+    }
+    const Region b = opBounds(o.kids, R);
+    if (b.empty())
+        return;
+    if ((int)T.lays.size() < T.depth + 2)
+        T.lays.resize(T.depth + 2);
+    Lay &sum = T.lays[T.depth], &L = T.lays[T.depth + 1];
+    T.depth += 2;
+    sum.span.clear();
+    sum.opaque = false;
+    sum.init(b.x0, b.y0, b.x1, b.y1);
+    L.span.clear();
+    L.opaque = false;
+    if (o.how == 'p')
+        averagePicture(sum, o);
+    else {
+        const size_t a = (size_t)sum.s * sum.h, c = (size_t)sum.cs * (sum.h / 2);
+        // a list, because what is drawn below may hold an average too
+        vector<u16> store(2 * a + 3 * c);
+        u16* const planes[5] = {&store[0], &store[a], &store[2 * a], &store[2 * a + c], &store[2 * a + 2 * c]};
+        const int n = (int)o.kids.size();
+        if (o.how == 's') {
+            double x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+            for (const Op& v : o.kids) {
+                x0 = min(x0, v.r[0]);
+                y0 = min(y0, v.r[1]);
+                x1 = max(x1, v.r[0]);
+                y1 = max(y1, v.r[1]);
+            }
+            const Region Q{(int)floor(R.x0 - x1) - 3, (int)floor(R.y0 - y1) - 3, (int)ceil(R.x1 - x0) + 3,
+                           (int)ceil(R.y1 - y0) + 3};
+            const Region q = opBounds(o.kids[0].kids, Q);
+            if (!q.empty()) {
+                L.init(q.x0 - 2, q.y0 - 2, q.x1 + 2, q.y1 + 2);  // with an empty edge
+                draw(L, o.kids[0].kids, j, q);
+            } else
+                L.init(0, 0, 0, 0);
+            for (const Op& v : o.kids) {
+                const int ix = (int)lround(v.r[0]), iy = (int)lround(v.r[1]);
+                int lo = max(sum.x, L.x + ix), hi = min(sum.x + sum.w, L.x + L.w + ix);
+                for (int y = max(sum.y, L.y + iy); lo < hi && y < min(sum.y + sum.h, L.y + L.h + iy); y++) {
+                    const size_t d = (size_t)(y - sum.y) * sum.s + lo - sum.x,
+                                 s = (size_t)(y - iy - L.y) * L.s + lo - ix - L.x;
+                    addTo(planes[0] + d, L.Y + s, hi - lo);
+                    addTo(planes[1] + d, L.A + s, hi - lo);
+                }
+                // Colour has half the size, so after an odd move each value lies between two others.
+                const int ox = ix & 1, oy = iy & 1, mx = (ix - ox) / 2, my = (iy - oy) / 2;
+                const int cx = L.x / 2 + mx + ox, cy = L.y / 2 + my + oy;
+                lo = max(sum.x / 2, cx);
+                hi = min((sum.x + sum.w) / 2, L.x / 2 + L.w / 2 + mx);
+                for (int y = max(sum.y / 2, cy); lo < hi && y < min((sum.y + sum.h) / 2, (L.y + L.h) / 2 + my); y++) {
+                    const size_t d = (size_t)(y - sum.y / 2) * sum.cs + lo - sum.x / 2,
+                                 s = (size_t)(y - my - L.y / 2) * L.cs + lo - mx - L.x / 2;
+                    int k = 2;
+                    for (const u8* P : {L.U, L.V, L.C}) {
+                        if (!ox && !oy)
+                            addTo(planes[k] + d, P + s, hi - lo);
+                        else {
+                            const u8 *R_ p = P + s, *R_ q = p - ox, *R_ r = p - (size_t)oy * L.cs, *R_ t = r - ox;
+                            u16* R_ e = planes[k] + d;
+                            for (int i = 0; i < hi - lo; i++)
+                                e[i] += (p[i] + q[i] + r[i] + t[i] + 2) >> 2;
+                        }
+                        k++;
+                    }
+                }
+            }
+        } else {
+            for (const Op& v : o.kids) {
+                if (o.how == 'b') {
+                    L.init(sum.x, sum.y, sum.x + sum.w, sum.y + sum.h);
+                    copyLay(L, D);
+                    draw(L, v.kids, j, b);
+                } else {
+                    const Region q = opBounds(v.kids, R);
+                    if (q.empty())
+                        continue;
+                    L.init(max(q.x0, sum.x), max(q.y0, sum.y), min(q.x1, sum.x + sum.w), min(q.y1, sum.y + sum.h));
+                    draw(L, v.kids, j, q);
+                }
+                const int x = L.x - sum.x, y = L.y - sum.y;
+                for (int r = 0; r < L.h; r++) {
+                    const size_t d = (size_t)(y + r) * sum.s + x;
+                    addTo(planes[0] + d, L.Y + (size_t)r * L.s, L.w);
+                    addTo(planes[1] + d, L.A + (size_t)r * L.s, L.w);
+                }
+                for (int r = 0; r < L.h / 2; r++) {
+                    const size_t d = (size_t)(y / 2 + r) * sum.cs + x / 2, s = (size_t)r * L.cs;
+                    addTo(planes[2] + d, L.U + s, L.w / 2);
+                    addTo(planes[3] + d, L.V + s, L.w / 2);
+                    addTo(planes[4] + d, L.C + s, L.w / 2);
+                }
+            }
+        }
+        const u32 k = (65536 + n / 2) / n;
+        const u16* R_ s = store.data();
+        u8* R_ d = sum.Y;
+        for (size_t i = 0; i < store.size(); i++)
+            d[i] = (u8)min(255u, (s[i] * k + 32768) >> 16);
+    }
+    T.depth -= 2;
+    if (o.how == 'b') {
+        copyLay(D, sum);  // what was there is in the average
+        return;
+    }
+    blitLay(D, sum, 0, 0, o.c, o.how == 'p' ? (int)(o.kids[0].kids[0].alpha * 255 + .5) : 255, R);
+}
+
+static void draw(Lay& D, const vector<Op>& ops, const Job& j, Region R, size_t from) {
     for (size_t i = from; i < ops.size(); i++) {
         const Op& o = ops[i];
         if (o.k == 'P')
@@ -1900,7 +2299,9 @@ static void draw(Lay& D, const vector<Op>& ops, const Job& j, Region R, size_t f
         else if (o.k == 'V') {
             if (const AVFrame* f = foot(j, o))
                 drawVideo(D, o, f, R);
-        } else if (o.k == 'D') {
+        } else if (o.k == 'A')
+            drawAverage(D, o, j, R);
+        else if (o.k == 'D') {
             Cov C(o.c, R.x0, R.y0, R.x1, R.y1);
             if (C.x1 <= C.x0 || C.y1 <= C.y0)
                 continue;
@@ -2053,8 +2454,11 @@ static void compose(Job& j) {
         }
     }  // untouched footage
 #ifdef VULKAN
-    j.out = card->compose(j, from);
-    return;
+    // The card cannot average views, so frames with motion blur are drawn here.
+    if (!averages(f.ops)) {
+        j.out = card->compose(j, from);
+        return;
+    }
 #endif
     j.out = newFrame();
     Lay D;

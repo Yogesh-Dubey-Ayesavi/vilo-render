@@ -158,6 +158,10 @@ let shaders = """
         int m = int(U[2]);
         if (m == 12)
             return min(dst + s, 1);
+        if (m == 13) // one share of an average
+            return dst + s;
+        if (m == 14)
+            return s;
         if (m && s.a > 0) {
             float3 cs = s.rgb / s.a, cb = dst.a > 0 ? saturate(dst.rgb / dst.a) : 0;
             float3 B = float3(bl(m, cb.r, cs.r), bl(m, cb.g, cs.g), bl(m, cb.b, cs.b));
@@ -251,16 +255,17 @@ if CommandLine.arguments.dropFirst().first == "--probe" {  // a usable GPU and a
 let lib: MTLLibrary = {
     do { return try dev.makeLibrary(source: shaders, options: nil) } catch { die("shaders: \(error)") }
 }()
-func pipe(_ f: String) -> MTLRenderPipelineState {
+func pipe(_ f: String, _ format: MTLPixelFormat = .rgba8Unorm) -> MTLRenderPipelineState {
     let d = MTLRenderPipelineDescriptor()
     d.vertexFunction = lib.makeFunction(name: "vs")
     d.fragmentFunction = lib.makeFunction(name: f)
-    d.colorAttachments[0].pixelFormat = .rgba8Unorm
+    d.colorAttachments[0].pixelFormat = format
     do { return try dev.makeRenderPipelineState(descriptor: d) } catch { die("pipeline \(f): \(error)") }
 }
 let P = ["fs", "yuvfs", "matfs", "shadowfs", "scalefs", "mirrorfs"].reduce(into: [String: MTLRenderPipelineState]()) {
     $0[$1] = pipe($1)
 }
+let share = pipe("fs", .rgba16Float)
 let outK = try! dev.makeComputePipelineState(function: lib.makeFunction(name: "out")!)
 
 // ---------- scene ----------
@@ -496,6 +501,16 @@ for l in lines {
         }
         add(o)
         stack.append(o)
+    case "A":  // the average of several views, for motion blur; each view ends with E
+        let o = Op()
+        o.k = "A"
+        o.kids = (0..<t.n()).map { _ in
+            let v = Op()
+            v.k = "S"
+            return v
+        }
+        add(o)
+        stack += o.kids.reversed()
     case "E": stack.removeLast()
     default: die("unknown record \(k)")
     }
@@ -503,8 +518,14 @@ for l in lines {
 if frames.count != N { die("frame count mismatch") }
 
 // ---------- textures ----------
-func texture(_ w: Int, _ h: Int, mips: Bool = false, shared: Bool = false) -> MTLTexture {
-    let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: w, height: h, mipmapped: mips)
+func texture(
+    _ w: Int,
+    _ h: Int,
+    mips: Bool = false,
+    shared: Bool = false,
+    format: MTLPixelFormat = .rgba8Unorm
+) -> MTLTexture {
+    let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: w, height: h, mipmapped: mips)
     d.usage = [.shaderRead, .renderTarget, .shaderWrite]
     d.storageMode = shared ? .shared : .private
     guard let t = dev.makeTexture(descriptor: d) else { die("out of GPU memory") }
@@ -715,7 +736,7 @@ struct Reg {
 var poolT: [String: [MTLTexture]] = [:]
 final class Ctx {
     let cb: MTLCommandBuffer
-    var keep: [Any] = [], used: [MTLTexture] = [], foot: [String: CVPixelBuffer] = [:]
+    var keep: [Any] = [], used: [MTLTexture] = [], views: [MTLTexture] = [], foot: [String: CVPixelBuffer] = [:]
     init() { cb = queue.makeCommandBuffer()! }
     func tmp(_ w: Int, _ h: Int) -> MTLTexture {
         let k = "\(w)x\(h)"
@@ -724,6 +745,16 @@ final class Ctx {
             return t
         }
         let t = texture(w, h)
+        used.append(t)
+        return t
+    }
+    /// For sums. Few sizes, because smears have a different one in every frame.
+    func sum(_ w: Int, _ h: Int) -> MTLTexture {
+        let fit = { (v: Int) in [128, 256, 512, 1024, 2048].first { $0 >= v } ?? v }
+        let (w, h) = (fit(w), fit(h))
+        let k = "sum\(w)x\(h)"
+        let t = poolT[k]?.popLast() ?? texture(w, h, format: .rgba16Float)
+        t.label = k
         used.append(t)
         return t
     }
@@ -807,7 +838,29 @@ func filtered(_ x: Ctx, _ t0: MTLTexture, _ fs: [Filt]) -> MTLTexture {
     }
     return t
 }
-func draw(_ x: Ctx, _ T: MTLTexture, _ R: Reg, _ ops: [Op], clear: [Double]) {
+func overWhatIsThere(_ ops: [Op]) -> Bool {
+    ops.contains {
+        $0.k == "D" || $0.k == "G" && $0.blend != "normal" || "AS".contains($0.k) && overWhatIsThere($0.kids)
+    }
+}
+/// Where these can show inside R.
+func reach(_ ops: [Op], _ R: Reg) -> Reg {
+    var u = Reg(x0: R.x1, y0: R.y1, x1: R.x0, y1: R.y0)
+    for o in ops {
+        var b = R
+        switch o.k {
+        case "P": b = bounds(o.m, [0, 0, Double(pics[o.id].w), Double(pics[o.id].h)], R)
+        case "B", "V": b = bounds(o.m, o.r, R)
+        case "S", "A": b = reach(o.kids, R)
+        default: break
+        }
+        if b.w <= 0 || b.h <= 0 { continue }
+        u = Reg(x0: min(u.x0, b.x0), y0: min(u.y0, b.y0), x1: max(u.x1, b.x1), y1: max(u.y1, b.y1))
+    }
+    return u
+}
+/// weight: what is drawn adds this share to T, which is a sum. Otherwise it is drawn over T.
+func draw(_ x: Ctx, _ T: MTLTexture, _ R: Reg, _ ops: [Op], clear: [Double]?, weight: Double? = nil) {
     var e: MTLRenderCommandEncoder! = x.pass(T, clear: clear)
     let I: Mat = [1, 0, 0, 0, 1, 0, 0, 0, 1]
     func emit(
@@ -826,8 +879,8 @@ func draw(_ x: Ctx, _ T: MTLTexture, _ R: Reg, _ ops: [Op], clear: [Double]) {
         var pts: [Float] = [0, 0]
         var box = box
         u[0] = Float(kind)
-        u[1] = Float(alpha ?? o.alpha)
-        u[2] = Float(blend)
+        u[1] = Float((alpha ?? o.alpha) * (weight ?? 1))
+        u[2] = Float(weight == nil ? blend : 13)
         u[3] = Float(o.c.count)
         u[4] = Float(R.x0)
         u[5] = Float(R.y0)
@@ -877,8 +930,9 @@ func draw(_ x: Ctx, _ T: MTLTexture, _ R: Reg, _ ops: [Op], clear: [Double]) {
             }
         }
         if box.w <= 0 || box.h <= 0 { return }
-        e.setRenderPipelineState(P["fs"]!)
-        x.quad(e, box, R)
+        e.setRenderPipelineState(weight == nil ? P["fs"]! : share)
+        // the size of T, which can be larger than R
+        x.quad(e, box, Reg(x0: R.x0, y0: R.y0, x1: R.x0 + T.width, y1: R.y0 + T.height))
         if u.count * 4 <= 4096 {
             e.setFragmentBytes(u, length: u.count * 4, index: 0)
         } else {
@@ -947,6 +1001,57 @@ func draw(_ x: Ctx, _ T: MTLTexture, _ R: Reg, _ ops: [Op], clear: [Double]) {
                 e = x.pass(T)
                 emit(3, im, box, o, [t], lod: lv)
             }
+        case "A":
+            let b = reach(o.kids, R)
+            if b.w <= 0 || b.h <= 0 { continue }
+            e.endEncoding()
+            let sum = x.sum(b.w, b.h)
+            let over = overWhatIsThere(o.kids)
+            let n = 1 / Double(o.kids.count)
+            let size = (Double(sum.width), Double(sum.height))
+            let place: Mat = [1, 0, Double(b.x0), 0, 1, Double(b.y0), 0, 0, 1]
+            if over {
+                for (i, v) in o.kids.enumerated() {
+                    let t = x.tmp(sum.width, sum.height)
+                    let back = x.pass(t, clear: [0, 0, 0, 0])
+                    back.endEncoding()
+                    let copy = x.cb.makeBlitCommandEncoder()!
+                    copy.copy(
+                        from: T,
+                        sourceSlice: 0,
+                        sourceLevel: 0,
+                        sourceOrigin: MTLOrigin(x: b.x0 - R.x0, y: b.y0 - R.y0, z: 0),
+                        sourceSize: MTLSize(width: b.w, height: b.h, depth: 1),
+                        to: t,
+                        destinationSlice: 0,
+                        destinationLevel: 0,
+                        destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0)
+                    )
+                    copy.endEncoding()
+                    draw(x, t, b, v.kids, clear: nil)
+                    let all = Op()
+                    all.k = "T"
+                    all.m = place
+                    x.views.append(t)
+                    all.id = x.views.count - 1
+                    draw(x, sum, b, [all], clear: i == 0 ? [0, 0, 0, 0] : nil, weight: n)
+                }
+            } else {
+                // Things that lie over each other are put together first; a single one goes straight into the sum.
+                let views = o.kids.map { v -> Op in
+                    if v.kids.count == 1 && v.kids[0].k != "A" { return v.kids[0] }
+                    let g = Op()
+                    g.k = "G"
+                    g.kids = v.kids
+                    return g
+                }
+                draw(x, sum, b, views, clear: [0, 0, 0, 0], weight: n)
+            }
+            e = x.pass(T)
+            emit(3, norm(place, size.0, size.1), b, o, [sum], blend: over ? 14 : 0)
+        case "T":  // a view that is ready
+            let t = x.views[o.id]
+            emit(3, norm(o.m, Double(t.width), Double(t.height)), R, o, [t])
         case "D":
             e.endEncoding()
             var b = R
