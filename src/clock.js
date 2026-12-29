@@ -5,7 +5,7 @@
  * when tape.js moves it, so a script does the same thing in every render.
  * now: the date at the start of the film, in milliseconds.
  */
-export function clock({ run, now: began }) {
+export function clock({ run, now: began, shader = false }) {
     const real = {
         frame: window.requestAnimationFrame.bind(window),
         timeout: window.setTimeout.bind(window),
@@ -14,6 +14,13 @@ export function clock({ run, now: began }) {
     // HyperFrames' seek protocol: a page that listens for "hf-seek" draws when page.js says which time to show,
     // and may hand a promise to window.__hf.buildReady while it builds itself.
     window.__hf ??= {};
+    // HyperShader's transitions blend two live scenes, as HyperFrames draws them: page.js seeks through
+    // window.__hf.seek, which HyperShader wraps, and asks it to draw each frame.
+    if (shader) {
+        window.__HF_PAGE_SIDE_COMPOSITING__ = window.__HF_VIRTUAL_TIME__ = true;
+        window.__hf.seek = Object.assign(() => {}, { vilo: true });
+        C.hfSeek = true;
+    }
     // Elements that scripts scroll: scrolling changes what shows without changing the page, so it is noticed here.
     C.scrolled = new Set();
     for (const name of ["scrollTop", "scrollLeft"]) {
