@@ -426,6 +426,10 @@ async function work(opt, mark, note, notes, cleanup) {
         drawn = []; // the layers the native programs draw from outlines
     if (!opt.reference) {
         const drawings = await page.evaluate(() => window.__layers.drawings());
+        if (/\boutlines\b/.test(process.env.VILO_RENDER_DEBUG ?? ""))
+            process.stderr.write(
+                `outlines: refused ${JSON.stringify(await page.evaluate(() => window.__layers.whyNot))}\n`,
+            );
         if (drawings.pictures.length) {
             const made = await outlines(drawings, page, cdp);
             outlineLines = made.lines;

@@ -1422,12 +1422,18 @@
         }
         return out;
     };
+    // why a layer is not drawn from outlines, by the number of the check that refused it (VILO_RENDER_DEBUG=outlines)
+    const no = (why) => {
+        L.whyNot[why] = (L.whyNot[why] ?? 0) + 1;
+        return null;
+    };
+    L.whyNot = {};
     const describeText = (el) => {
         const c = css(el),
             texts = [...el.childNodes].filter((n) => n.nodeType === 3 && n.data.trim());
-        if (el.children.length || texts.length !== 1) return null;
+        if (el.children.length || texts.length !== 1) return no("text 1");
         for (const s of ["Top", "Right", "Bottom", "Left"])
-            if (c[`border${s}Style`] !== "none" && parseFloat(c[`border${s}Width`])) return null;
+            if (c[`border${s}Style`] !== "none" && parseFloat(c[`border${s}Width`])) return no("text 2");
         if (
             !clear(c.backgroundColor) ||
             c.backgroundImage !== "none" ||
@@ -1444,15 +1450,15 @@
             parseFloat(c.wordSpacing) ||
             NORMAL.some((k) => c[k] && c[k] !== "normal")
         )
-            return null;
-        for (let p = el; p; p = p.parentElement) if (css(p).textDecorationLine !== "none") return null;
+            return no("text 3");
+        for (let p = el; p; p = p.parentElement) if (css(p).textDecorationLine !== "none") return no("text 4");
         for (const ps of ["::before", "::after"]) {
             const q = css(el, ps).content;
-            if (q !== "none" && q !== "normal") return null;
+            if (q !== "none" && q !== "normal") return no("text 5");
         }
         for (const ps of ["::first-letter", "::first-line"]) {
             const q = css(el, ps);
-            if (["fontSize", "color", "fontWeight", "fontFamily"].some((k) => q[k] !== c[k])) return null;
+            if (["fontSize", "color", "fontWeight", "fontFamily"].some((k) => q[k] !== c[k])) return no("text 6");
         }
         const color = rgba(c.webkitTextFillColor),
             spacing = c.letterSpacing === "normal" ? 0 : px(c.letterSpacing),
@@ -1461,10 +1467,10 @@
         if (/^(normal|nowrap)$/.test(c.whiteSpace)) text = text.replace(/[ \t\r\n]+/g, " ").trim();
         if (c.textTransform === "uppercase") text = text.toUpperCase();
         else if (c.textTransform === "lowercase") text = text.toLowerCase();
-        else if (c.textTransform !== "none") return null;
+        else if (c.textTransform !== "none") return no("text 7");
         range.selectNodeContents(texts[0]);
         const rects = range.getClientRects();
-        if (!color || isNaN(spacing) || rects.length !== 1 || !CHARS.test(text)) return null;
+        if (!color || isNaN(spacing) || rects.length !== 1 || !CHARS.test(text)) return no("text 8");
         const font = [c.fontFamily, c.fontWeight, c.fontStyle, c.fontStretch].join("|");
         return {
             text,
@@ -1677,26 +1683,26 @@
         const out = [];
         for (const e of s.members) {
             const c = css(e.el);
-            if (c.visibility !== "visible") return null;
+            if (c.visibility !== "visible") return no("layer 1");
             for (let p = e; p && p !== s.owner; p = p.parent) {
                 const q = css(p.el);
-                if (!plainEffects(q) || +q.opacity !== 1) return null;
-                if (["transform", "translate", "rotate", "scale"].some((k) => q[k] !== "none")) return null;
+                if (!plainEffects(q) || +q.opacity !== 1) return no("layer 2");
+                if (["transform", "translate", "rotate", "scale"].some((k) => q[k] !== "none")) return no("layer 3");
             }
             for (let p = e; p; p = p.parent) {
                 const q = css(p.el);
                 if (!(e.atom && p === e && e.el instanceof SVGSVGElement))
                     if ((q.overflowX !== "visible" || q.overflowY !== "visible") && !p.el.hasAttribute("lyr-c"))
-                        return null;
+                        return no("layer 4");
                 if (p === s.owner) break;
             }
             if (e.el instanceof SVGSVGElement) {
                 const shapes = describeSvg(e.el);
-                if (!shapes) return null;
+                if (!shapes) return no("layer 5");
                 out.push(...shapes);
             } else {
                 const text = e.el instanceof HTMLElement && e.el.tagName !== "CANVAS" ? describeText(e.el) : null;
-                if (!text) return null;
+                if (!text) return no("layer 6");
                 text.member = e.idx;
                 out.push(text);
             }
@@ -2565,6 +2571,9 @@
         const fonts = new Map(), // font -> an element that uses it
             out = [];
         for (const [s, pics] of bySlice) {
+            if (pics.length <= FEW) no("few pictures");
+            else if (pics.some((p) => !p.c.drawing)) no("a picture with no drawing");
+            else if (pics.some((p) => !affine(p.R))) no("not affine");
             if (pics.length <= FEW || pics.some((p) => !p.c.drawing || !affine(p.R))) continue;
             for (const p of pics) {
                 for (const t of p.c.drawing) if (t.font && !fonts.has(t.font)) fonts.set(t.font, els[t.member].el);
