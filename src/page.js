@@ -173,6 +173,15 @@
         );
         open = false;
         await Promise.all(waiting);
+        if (window.__hf?.seek && !window.__hf.seek.vilo) {
+            window.__hf.seek(drawAt);
+            if (window.__hf_page_composite_pending && (await window.__hf_page_composite_prepare?.())) {
+                // the copies of both scenes are painted before they are drawn into the canvas
+                for (let i = 0; i < 2; i++)
+                    await new Promise((r) => (window.__clock?.frame ?? requestAnimationFrame)(r));
+                window.__hf_page_composite_resolve?.();
+            }
+        }
         await new Promise((r) => (window.__clock?.frame ?? requestAnimationFrame)(r)); // what WebGL and WebGPU drew reaches the screen
     };
     L.drawSeek = drawSeek;

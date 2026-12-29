@@ -26,7 +26,6 @@ const IN_SCRIPTS = [
         /\b__hyperframes\b(?!\s*\.\s*getVariables\b)|\b__hf(?:(?!Lottie\b|ThreeTime\b|TypegpuTime\b)\w+|\s*\.\s*(?!buildReady\b)\w+)/,
         "HyperFrames' own page functions",
     ],
-    [/\bHyperShader\b/i, "shader transitions"],
     [/\bDotLottieWorker\b/, "Lottie animations that play in a web worker"],
 ];
 

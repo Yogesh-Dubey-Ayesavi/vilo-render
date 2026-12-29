@@ -89,7 +89,7 @@ async function findGpu(programs, folder, opt) {
 // Software drawing always: it is what a server has, and it gives the same picture everywhere. A page that draws with
 // WebGPU gets SwiftShader's Vulkan, and Chrome's compositor on SwiftShader too, which is the only way WebGPU's
 // pictures reach a screenshot.
-const launch = (executablePath, viewport, webgpu = false) =>
+const launch = (executablePath, viewport, { webgpu = false, drawElement = false } = {}) =>
     puppeteer.launch({
         executablePath,
         headless: "shell",
@@ -101,9 +101,11 @@ const launch = (executablePath, viewport, webgpu = false) =>
             "--use-gl=angle",
             "--use-angle=swiftshader",
             "--enable-unsafe-swiftshader",
-            ...(webgpu
-                ? ["--enable-unsafe-webgpu", "--enable-features=Vulkan", "--use-vulkan=swiftshader"]
-                : ["--disable-gpu-compositing"]),
+            ...(webgpu ? ["--enable-unsafe-webgpu", "--use-vulkan=swiftshader"] : ["--disable-gpu-compositing"]),
+            // HyperShader draws its two scenes into a canvas with drawElementImage, as it does in HyperFrames
+            ...(webgpu || drawElement
+                ? [`--enable-features=${[webgpu && "Vulkan", drawElement && "CanvasDrawElement"].filter(Boolean)}`]
+                : []),
             "--disable-frame-rate-limit", // a screenshot does not wait for the next tick of a 60 fps clock
             "--disable-gpu-vsync",
             "--font-render-hinting=none",
@@ -196,9 +198,9 @@ async function work(opt, mark, note, notes, cleanup) {
         deviceScaleFactor: 1,
     };
     const browsers = [];
-    let webgpu = false;
+    const want = { webgpu: false, drawElement: false };
     const openChrome = async () => {
-        const browser = await launch(opt.chrome || findChrome(), viewport, webgpu);
+        const browser = await launch(opt.chrome || findChrome(), viewport, want);
         browsers.push(browser);
         return browser;
     };
@@ -222,12 +224,11 @@ async function work(opt, mark, note, notes, cleanup) {
         }),
         unable = unsupported(whole.sources, project);
     if (unable.length) throw new NeedsHyperframes(unable);
-    if (
-        whole.sources.some((text) =>
-            /\bnavigator\s*\.\s*gpu\b|getContext\(\s*["']webgpu|data-requires-webgpu/.test(text),
-        )
-    ) {
-        webgpu = true;
+    const uses = (re) => whole.sources.some((text) => re.test(text));
+    const shader = uses(/\bHyperShader\b/);
+    want.webgpu = uses(/\bnavigator\s*\.\s*gpu\b|getContext\(\s*["']webgpu|data-requires-webgpu/);
+    want.drawElement = shader;
+    if (want.webgpu || want.drawElement) {
         await closeChrome();
         browser = await openChrome();
     }
@@ -241,7 +242,7 @@ async function work(opt, mark, note, notes, cleanup) {
     const hasTimeline = whole.sources.some((text) => text.includes("__timelines"));
     const openPage = async (browser) => {
         const page = await browser.newPage();
-        await page.evaluateOnNewDocument(clock, { run: clocked, now: began });
+        await page.evaluateOnNewDocument(clock, { run: clocked, now: began, shader });
         page.on("pageerror", (e) => note("page error: " + String(e.message || e).slice(0, 200)));
         await page.goto(server.address, { waitUntil: "load", timeout: opt.pageTimeout });
         if (clocked || /lottie/i.test(html))
@@ -270,7 +271,18 @@ async function work(opt, mark, note, notes, cleanup) {
                     );
                 });
         // a 3D or generative page may build itself first (HyperFrames' window.__hf.buildReady)
-        const built = page.evaluate(() => Promise.resolve(window.__hf?.buildReady).then(() => true));
+        const built = page.evaluate(async () => {
+            // a promise, or an object of promises by name; and HyperShader's captures of its scenes
+            const ready = window.__hf?.buildReady;
+            await Promise.all(ready && typeof ready.then !== "function" ? Object.values(ready) : [ready]);
+            await window.__hf?.shaderTransitionsReady;
+            // HyperShader looks for window.__hf.seek in a timer, which moves on the page's clock
+            for (let i = 0; window.__HF_PAGE_SIDE_COMPOSITING__ && window.__hf.seek?.vilo && i < 600; i++) {
+                await window.__clock.setup?.();
+                await new Promise((r) => window.__clock.frame(r));
+            }
+            return true;
+        });
         if (!(await Promise.race([built, new Promise((r) => setTimeout(r, opt.timelineTimeout, false))])))
             throw new Error("the page's window.__hf.buildReady did not finish");
         await page.evaluate(async () => {
