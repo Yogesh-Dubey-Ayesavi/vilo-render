@@ -1,0 +1,14 @@
+<!doctype html>
+<style>body{margin:0;background:#101820}canvas{position:absolute;left:0}#n{position:absolute;left:20px;top:400px;margin:0;font:700 40px sans-serif;color:#fff}</style>
+<div data-composition-id="main" data-start="0" data-duration="1" data-width="640" data-height="480">
+<canvas id="c" width="640" height="200" style="top:0" data-start="0" data-duration="1"></canvas>
+<canvas id="d" width="640" height="150" style="top:220px" data-start="0" data-duration="1"></canvas>
+<p id="n" data-start="0" data-duration="1">0</p></div>
+<script>
+const off = document.getElementById("c").transferControlToOffscreen();
+const w = new Worker("draw.js");
+w.postMessage({ canvas: off }, [off]);
+// a second worker that only computes, and the page draws what it says
+const g = document.getElementById("d").getContext("2d"), calc = new Worker("calc.js");
+calc.onmessage = (e) => { g.clearRect(0, 0, 640, 150); g.fillStyle = "#2ea8e6"; g.fillRect(e.data.x, 40, 60, 60); document.getElementById("n").textContent = e.data.n; };
+</script>
