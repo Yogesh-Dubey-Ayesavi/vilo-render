@@ -6,9 +6,10 @@ import { posix, resolve, sep } from "node:path";
 const MOUNT = "data-composition-src";
 
 /** Returns the complete page, and the text of every file it was made from. */
-export async function assemble(html, project, browser, blank) {
+export async function assemble(html, project, browser, blank, variables = {}) {
     const sources = [html];
-    if (!html.includes(MOUNT)) return { html, sources };
+    const usesVariables = /data-composition-variables|data-variable-values|data-var-(text|src)|getVariables/.test(html);
+    if (!html.includes(MOUNT) && !usesVariables && !variables.given) return { html, sources };
     const inside = (path) => {
         const f = resolve(project, path);
         return f.startsWith(project + sep) && existsSync(f) && statSync(f).isFile() ? f : null;
@@ -34,14 +35,14 @@ export async function assemble(html, project, browser, blank) {
                 return address;
             }
         });
-        return { html: await page.evaluate(join, html, MOUNT), sources };
+        return { html: await page.evaluate(join, html, MOUNT, variables), sources };
     } finally {
         await page.close();
     }
 }
 
 /* Everything below runs inside Chrome. */
-async function join(html, MOUNT) {
+async function join(html, MOUNT, { given = null, strict = false } = {}) {
     const { readPart, assetPath } = window;
     const parse = (text) => new DOMParser().parseFromString(text, "text/html");
     const doc = parse(html),
@@ -114,6 +115,12 @@ async function join(html, MOUNT) {
         const id = host.getAttribute("data-composition-id"),
             all = [...content.querySelectorAll("[data-composition-id]")];
         const inner = all.find((e) => e.getAttribute("data-composition-id") === id) || all[0] || null;
+        // The part's own variables: declared on its file's <html> or root, given values by the element that mounts it
+        const declaredHere = declared(source.documentElement, part) ?? declared(inner, part) ?? [];
+        host.setAttribute(
+            "data-part-vars",
+            JSON.stringify(values(declaredHere, readValues(host, part), `${part}'s data-variable-values`)),
+        );
         const name = inner?.getAttribute("data-composition-id") || id || "";
         const number = String(++count),
             scope = `[data-part="${number}"]`;
@@ -176,7 +183,71 @@ async function join(html, MOUNT) {
         } else host.replaceChildren(...[...body.childNodes].map((n) => doc.importNode(n, true)));
         for (const next of host.querySelectorAll(`[${MOUNT}]`)) await mount(next, [...trail, part]);
     };
+    // Variables, as HyperFrames has them: an array of { id, type, default } declared on <html> (or a part's root),
+    // values given at render time or by a part's host, and bound with data-var-text, data-var-src, var(--id) and
+    // window.__hyperframes.getVariables().
+    function declared(el, where) {
+        const text = el?.getAttribute?.("data-composition-variables");
+        if (!text) return null;
+        let list;
+        try {
+            list = JSON.parse(text);
+        } catch {
+            throw new Error(`data-composition-variables in ${where} is not valid JSON`);
+        }
+        if (!Array.isArray(list) || list.some((d) => !d || typeof d.id !== "string"))
+            throw new Error(`data-composition-variables in ${where} must be a list of { id, type, default }`);
+        return list;
+    }
+    function readValues(host, where) {
+        const text = host.getAttribute("data-variable-values");
+        if (!text) return {};
+        try {
+            const v = JSON.parse(text);
+            if (v && typeof v === "object" && !Array.isArray(v)) return v;
+        } catch {
+            /* reported below */
+        }
+        throw new Error(`data-variable-values for ${where} must be a JSON object`);
+    }
+    function values(list, set, where) {
+        const out = {};
+        for (const d of list) if (d.default !== undefined) out[d.id] = d.default;
+        for (const [k, v] of Object.entries(set)) {
+            if (!list.some((d) => d.id === k)) {
+                if (strict) throw new Error(`${where} sets "${k}", which is not a declared variable`);
+                continue; // HyperFrames leaves out values that nothing declares
+            }
+            out[k] = v;
+        }
+        return out;
+    }
+    const cssValue = (v) => (typeof v === "string" ? v : typeof v === "boolean" ? (v ? "1" : "0") : String(v));
+    /** Puts the values into the elements of one scope: the page outside its parts, or one part outside deeper ones. */
+    const bind = (scope, own, vals) => {
+        for (const [k, v] of Object.entries(vals))
+            if (/^[\w-]+$/.test(k)) scope.style?.setProperty("--" + k, cssValue(v));
+        for (const e of scope.querySelectorAll("[data-var-text], [data-var-src]")) {
+            if ((e.closest("[data-part]") || null) !== own) continue;
+            const t = e.getAttribute("data-var-text"),
+                s = e.getAttribute("data-var-src");
+            if (t && t in vals) e.textContent = String(vals[t]);
+            if (s && s in vals) {
+                const v = String(vals[s]);
+                if (e.tagName === "VIDEO" || e.tagName === "AUDIO")
+                    e.querySelectorAll("source").forEach((x) => x.remove());
+                e.setAttribute("src", v);
+            }
+        }
+    };
+    const rootVars = values(declared(doc.documentElement, "index.html") ?? [], given ?? {}, "--variables");
+    doc.documentElement.setAttribute("data-root-vars", JSON.stringify(rootVars));
+
     for (const host of [...doc.querySelectorAll(`[${MOUNT}]`)]) await mount(host, []);
+
+    bind(doc.documentElement, null, rootVars);
+    for (const host of doc.querySelectorAll("[data-part-vars]"))
+        bind(host, host, JSON.parse(host.getAttribute("data-part-vars")));
 
     // A part's script looks for elements in its own part first, so two parts can use the same ids.
     const helper = (scope, name, run) => {
@@ -204,7 +275,13 @@ async function join(html, MOUNT) {
         const timelines = (window.__timelines ||= {}),
             before = timelines[name];
         const go = () => {
-            run(view);
+            const outer = window.__partVars;
+            window.__partVars = JSON.parse(host.getAttribute("data-part-vars") || "null");
+            try {
+                run(view);
+            } finally {
+                window.__partVars = outer;
+            }
         };
         if (window.gsap?.context) window.gsap.context(go, { querySelectorAll: find });
         else go();
@@ -220,6 +297,10 @@ async function join(html, MOUNT) {
     const present = new Set([...doc.querySelectorAll("script[src]")].map((s) => s.getAttribute("src")));
     const library = (src) => /\/(gsap)@[^/]+\/.*?([^/]+)$/.exec(src)?.slice(1).join("/") || src; // one copy of GSAP, whatever its version
     const loaded = new Set([...present].map(library));
+    // first, so every script can ask for the values
+    const first = doc.createElement("script");
+    first.textContent = `window.__hyperframes = Object.assign(window.__hyperframes || {}, { getVariables: () => ({ ...(window.__partVars || JSON.parse(document.documentElement.getAttribute("data-root-vars") || "{}")) }) });`;
+    doc.head.prepend(first);
     add(`window.__part = ${helper};`);
     for (const s of scripts) {
         if (s.src) {

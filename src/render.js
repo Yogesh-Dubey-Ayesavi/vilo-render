@@ -211,7 +211,10 @@ async function work(opt, mark, note, notes, cleanup) {
     signal?.addEventListener("abort", closeChrome, { once: true });
     const browser = await openChrome();
     signal?.throwIfAborted();
-    const whole = await assemble(html, project, browser, server.address),
+    const whole = await assemble(html, project, browser, server.address, {
+            given: opt.variables,
+            strict: opt.strictVariables,
+        }),
         unable = unsupported(whole.sources, project);
     if (unable.length) throw new NeedsHyperframes(unable);
     html = await withFonts(whole.html, opt.dist, note);
@@ -220,6 +223,8 @@ async function work(opt, mark, note, notes, cleanup) {
     html = html.replace(top, (tag) => tag + "<style>html,body,*{text-rendering:geometricPrecision}</style>");
     server.show(html);
     let clocked = usesClock(whole.sources, project);
+    // the page's own files, not what assemble.js adds to join its parts
+    const hasTimeline = whole.sources.some((text) => text.includes("__timelines"));
     const openPage = async (browser) => {
         const page = await browser.newPage();
         await page.evaluateOnNewDocument(clock, { run: clocked, now: began });
@@ -227,7 +232,7 @@ async function work(opt, mark, note, notes, cleanup) {
         await page.goto(server.address, { waitUntil: "load", timeout: opt.pageTimeout });
         if (clocked || /lottie/i.test(html))
             await page.waitForNetworkIdle({ idleTime: 100, timeout: 10000 }).catch(() => {});
-        if (clocked && html.includes("__timelines"))
+        if (clocked && hasTimeline)
             // the page may build its timeline in a timer, and only we move those
             await page.evaluate(async (limit) => {
                 const empty = () => !Object.keys(window.__timelines ?? {}).length;
@@ -236,7 +241,7 @@ async function work(opt, mark, note, notes, cleanup) {
                     await new Promise((r) => window.__clock.frame(r));
                 }
             }, opt.timelineTimeout);
-        if (html.includes("__timelines"))
+        if (hasTimeline)
             await page
                 .waitForFunction("window.__timelines && Object.keys(window.__timelines).length > 0", {
                     timeout: opt.timelineTimeout,

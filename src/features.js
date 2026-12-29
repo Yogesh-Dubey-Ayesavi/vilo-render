@@ -4,7 +4,6 @@ import { dirname, resolve, sep } from "node:path";
 
 const attribute = (names) => new RegExp(`<[a-z][^<>]*\\sdata-(?:${names})(?=[\\s=>/])`, "i");
 const IN_PAGE = [
-    [attribute("composition-variables|variable-values|var-[a-z]+"), "page variables"],
     [attribute("hidden"), "hidden elements (data-hidden)"],
     [attribute("color-grading|color-group|vfx-[a-z-]+"), "colour grading or visual effects"],
     [attribute("requires-webgpu|hf-3d"), "WebGPU or 3D scenes"],
@@ -27,7 +26,7 @@ const UNSEEN = [
     [/\battachShadow\s*\(/, "scripts that animate inside a shadow root"],
 ];
 const IN_SCRIPTS = [
-    [/\b__hyperframes\b|\b__hf(?!Lottie\b)\w*/, "HyperFrames' own page functions"],
+    [/\b__hyperframes\b(?!\s*\.\s*getVariables\b)|\b__hf(?!Lottie\b)\w*/, "HyperFrames' own page functions"],
     [/\bHyperShader\b/i, "shader transitions"],
     [/\bDotLottieWorker\b/, "Lottie animations that play in a web worker"],
 ];
