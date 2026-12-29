@@ -4,10 +4,11 @@ import { dirname, resolve, sep } from "node:path";
 
 const attribute = (names) => new RegExp(`<[a-z][^<>]*\\sdata-(?:${names})(?=[\\s=>/])`, "i");
 const IN_PAGE = [
-    [attribute("composition-variables|variable-values|var-[a-z]+"), "page variables"],
     [attribute("hidden"), "hidden elements (data-hidden)"],
-    [attribute("color-grading|color-group|vfx-[a-z-]+"), "colour grading or visual effects"],
-    [attribute("requires-webgpu|hf-3d"), "WebGPU or 3D scenes"],
+    // grading of images and footage that stays the same is done in grading.js
+    [attribute("color-group|vfx-[a-z-]+"), "colour grading of groups, or visual effects"],
+    [/<canvas\b[^<>]*\sdata-color-grading/i, "colour grading of a canvas"],
+    [/--hf-color-grading/, "colour grading set in CSS variables"],
     [attribute("hf-studio-[a-z-]+|hf-auto-start"), "edits made in HyperFrames Studio"],
     [
         /<[a-z][^<>]*\sdata-(?:start|end|duration|media-start|playback-start|playback-rate)=(?:"(?!\s*-?[\d.]+(?:e-?\d+)?\s*")[^"]+"|'(?!\s*-?[\d.]+(?:e-?\d+)?\s*')[^']+')/i,
@@ -21,14 +22,15 @@ const NO_PLAYER = attribute("lottie-src");
 const CLOCK =
     /\b(?:requestAnimationFrame|setInterval|setTimeout)\s*\(|\bperformance\s*\.\s*now\b|\bDate\s*\.\s*now\b|\bnew\s+Date\s*\(\s*\)/;
 // What a script on the clock can do that tape.js does not see.
-const UNSEEN = [
-    [/\bnew\s+(?:Shared)?Worker\s*\(|\btransferControlToOffscreen\b/, "scripts that animate in a web worker"],
-    [/\.scroll(?:To|By|IntoView)\s*\(|\.scroll(?:Top|Left)\s*[-+*/]?=(?!=)/, "scripts that scroll the page"],
-    [/\battachShadow\s*\(/, "scripts that animate inside a shadow root"],
-];
+const UNSEEN = [[/\bnew\s+SharedWorker\s*\(/, "scripts that animate in a shared worker"]];
 const IN_SCRIPTS = [
-    [/\b__hyperframes\b|\b__hf(?!Lottie\b)\w*/, "HyperFrames' own page functions"],
-    [/\bHyperShader\b/i, "shader transitions"],
+    [/--hf-color-grading|data-color-grading|colorGrading/, "colour grading that scripts change"],
+    [
+        // getVariables, window.__hf.buildReady, the 3D clocks and HyperShader's side of the seek are done here;
+        // anything else of HyperFrames' is not
+        /\b__hyperframes\b(?!\s*\.\s*getVariables\b)|\b__hf(?:(?!Lottie\b|ThreeTime\b|TypegpuTime\b|_page_composite_\w+\b)\w+|\s*\.\s*(?!buildReady\b|seek\b|shaderTransitions(?:Ready)?\b)\w+)/,
+        "HyperFrames' own page functions",
+    ],
     [/\bDotLottieWorker\b/, "Lottie animations that play in a web worker"],
 ];
 
@@ -79,7 +81,7 @@ const LIBRARY = /^[a-z]+:|\.min\.js|gsap|lottie/i;
 
 /** Whether scripts follow the clock instead of the timeline. */
 export const usesClock = (sources, project) =>
-    sources.some((s) => parts(s, project).scripts.some((code) => CLOCK.test(code)));
+    sources.some((s) => parts(s, project).scripts.some((code) => CLOCK.test(code) || /\bnew\s+Worker\s*\(/.test(code)));
 
 /** sources: the text of index.html and of every file it brings in. */
 export function unsupported(sources, project) {

@@ -148,7 +148,46 @@
             }
         }
     };
+    // HyperFrames' seek protocol for 3D, WebGPU and generative pages: the page draws in an "hf-seek" listener, from
+    // e.detail.time, and hands any work that finishes later to e.detail.waitUntil(). It is sent only before a picture
+    // is taken, since reading styles does not need the drawing.
+    let drawAt = null,
+        drawn = null;
+    const drawSeek = async () => {
+        if (drawAt === null || drawAt === drawn || !window.__clock?.hfSeek) return;
+        drawn = drawAt;
+        const waiting = [];
+        let open = true;
+        window.__hfThreeTime = window.__hfTypegpuTime = drawAt;
+        window.dispatchEvent(
+            new CustomEvent("hf-seek", {
+                detail: {
+                    time: drawAt,
+                    waitUntil: (p) => {
+                        if (!open)
+                            throw new Error("hf-seek waitUntil() must be called synchronously from the event listener");
+                        waiting.push(p);
+                    },
+                },
+            }),
+        );
+        open = false;
+        await Promise.all(waiting);
+        if (window.__hf?.seek && !window.__hf.seek.vilo) {
+            window.__hf.seek(drawAt);
+            if (window.__hf_page_composite_pending && (await window.__hf_page_composite_prepare?.())) {
+                // the copies of both scenes are painted before they are drawn into the canvas
+                for (let i = 0; i < 2; i++)
+                    await new Promise((r) => (window.__clock?.frame ?? requestAnimationFrame)(r));
+                window.__hf_page_composite_resolve?.();
+            }
+        }
+        await new Promise((r) => (window.__clock?.frame ?? requestAnimationFrame)(r)); // what WebGL and WebGPU drew reaches the screen
+    };
+    L.drawSeek = drawSeek;
     L.seek = (t) => {
+        drawAt = t;
+        window.__hfThreeTime = window.__hfTypegpuTime = t;
         seekLotties(t);
         for (const [tl, from] of timelines()) {
             const at = Math.max(0, t - from);
@@ -305,6 +344,7 @@
             i,
             src: v.currentSrc || v.src || v.querySelector("source")?.src || "",
             start: num(v, "data-start", 0),
+            grade: v.dataset.viloGrade, // HyperFrames' colour grading, for a graded copy (grading.js)
         }));
         // GSAP animations that are not in a timeline of ours play by themselves, so they need the clock.
         const ours = new Set(timelines().keys()),
@@ -420,6 +460,25 @@
               (typeof el.className === "string" && el.className ? "." + el.className.trim().split(/\s+/)[0] : "") +
               (el.closest("[id]") && el.closest("[id]") !== el ? " in #" + el.closest("[id]").id : "");
 
+    // Shadow roots: those that clock.js saw made, and open ones made before it ran.
+    const shadowRoots = () => {
+        const all = new Set(window.__clock?.shadows?.values() ?? []);
+        for (const el of document.querySelectorAll("*")) if (el.shadowRoot) all.add(el.shadowRoot);
+        for (const r of [...all]) for (const el of r.querySelectorAll("*")) if (el.shadowRoot) all.add(el.shadowRoot);
+        return [...all];
+    };
+    const shadowOf = (el) => window.__clock?.shadows?.get(el) ?? el.shadowRoot;
+    /** What a shadow root shows now: its markup, inline styles, and where its animations are. */
+    const shadowState = (r) => {
+        let s = r.innerHTML;
+        for (const a of r.getAnimations?.() ?? []) s += "@" + a.effect?.getComputedTiming().progress;
+        for (const el of r.querySelectorAll("*")) {
+            const inner = shadowOf(el);
+            if (inner) s += "[" + shadowState(inner) + "]";
+        }
+        return s;
+    };
+
     // The clock and the styles that showing a frame needs. L.analyse builds on it.
     const prepare = (o) => {
         ({ fps, start: t0, frames: N, w: W, h: H } = o);
@@ -471,6 +530,13 @@
         // pass 1: which elements does the timeline change at all?
         const mo = new MutationObserver(() => {});
         const touch = (el, k) => {
+            if (el && el.nodeType !== 1 && el.host) el = el.host; // a shadow root
+            if (el && el.getRootNode() !== document && el.getRootNode().host) {
+                // inside a shadow root: its host shows the change, as a picture of its own
+                el = el.getRootNode().host;
+                while (el.getRootNode() !== document && el.getRootNode().host) el = el.getRootNode().host;
+                k = "kids";
+            }
             if (!el || el.nodeType !== 1) return;
             let t = touched.get(el);
             if (!t) touched.set(el, (t = {}));
@@ -491,13 +557,15 @@
         };
         L.seek(0.001);
         L.seek(0);
-        mo.observe(document.documentElement, {
+        const watch = {
             attributes: true,
             childList: true,
             characterData: true,
             subtree: true,
             attributeOldValue: true,
-        });
+        };
+        mo.observe(document.documentElement, watch);
+        for (const r of shadowRoots()) mo.observe(r, watch);
         L.seek(frameTime(0));
         for (let f = 0; f < N; f++) {
             L.seek(frameTime(f));
@@ -522,8 +590,11 @@
         }
 
         // element list; svg, canvas and elements whose children are rewritten count as one element
+        const scrolled = window.__clock?.scrolled ?? new Set();
         const isAtom = (el) =>
             atomicTag(el) ||
+            !!shadowOf(el) ||
+            scrolled.has(el) ||
             (touched.get(el)?.kids && !el.querySelector("video") && el !== root && el !== document.body);
         const walk = (el, parent) => {
             if (SKIP.has(el.tagName)) return;
@@ -547,6 +618,9 @@
             cand.add(o);
             animOf.set(o, [...(animOf.get(o) || []), ...list.map((a) => ({ ...a, content: true }))]);
         }
+        // the whole page scrolled: every frame is drawn by Chrome
+        if (scrolled.has(document.documentElement) || scrolled.has(document.body))
+            touch(document.documentElement, "attr");
         const htmlTouched = touched.has(document.documentElement);
         for (const [el, k] of touched) {
             if (el === document.documentElement) {
@@ -564,7 +638,9 @@
             if (k.deep) for (const e of els) if (el !== e.el && el.contains(e.el)) cand.add(e.el);
         }
         for (const c of timed) if (info.has(c.el)) cand.add(c.el);
-        for (const e of els) if (e.el.tagName === "CANVAS" || e.el.tagName === "IFRAME") cand.add(e.el);
+        for (const e of els)
+            if (e.el.tagName === "CANVAS" || e.el.tagName === "IFRAME" || shadowOf(e.el) || scrolled.has(e.el))
+                cand.add(e.el);
         for (const e of els) e.static = {};
 
         // pass 2: read changing values
@@ -618,7 +694,12 @@
                             content +=
                                 attrs(x) + (x.getAttribute("style") || "") + (touched.get(x).kids ? x.innerHTML : "");
                 }
-                if (el.tagName === "CANVAS" || el.tagName === "IFRAME") content += "#" + (L.canvasVersion?.(el) ?? f);
+                const shadow = shadowOf(el);
+                if (shadow) content += "%" + shadowState(shadow);
+                if (scrolled.has(el)) content += "^" + el.scrollLeft + "," + el.scrollTop;
+                // a page that draws on "hf-seek" draws its canvases anew for every frame
+                if (el.tagName === "CANVAS" || el.tagName === "IFRAME")
+                    content += "#" + (window.__clock?.hfSeek ? f : (L.canvasVersion?.(el) ?? f));
                 for (const a of animOf.get(el) || [])
                     if (a.content) content += "@" + a.a.effect.getComputedTiming().progress;
                 const v = read(el),
@@ -2664,6 +2745,7 @@
             lastSeek = b.f;
         }
         await L.paint?.();
+        await drawSeek();
         for (const id of b.pics) {
             const p = L.pics[id];
             if (p.bg) {
@@ -2731,6 +2813,7 @@
         applyVisibility(t);
         lastSeek = f;
         await L.paint?.();
+        await drawSeek();
         const wait = [];
         document.querySelectorAll("video").forEach((v, i) => {
             let img = v.nextElementSibling;

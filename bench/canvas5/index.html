@@ -1,0 +1,20 @@
+<!doctype html>
+<style>body{margin:0;background:#101820}canvas{position:absolute;left:0;top:0}h1{position:absolute;left:60px;top:80px;margin:0;font:700 90px sans-serif;color:#fff}</style>
+<div data-composition-id="main" data-start="0" data-duration="5" data-width="1080" data-height="1920">
+<canvas id="c" width="1080" height="1920" data-start="0" data-duration="5"></canvas>
+<h1 id="n" data-start="0" data-duration="5">0</h1>
+</div>
+<script>
+const g = c.getContext("2d"), t0 = performance.now();
+requestAnimationFrame(function step(now) {
+  const t = (now - t0) / 1000;
+  g.clearRect(0, 0, 1080, 1920);
+  for (let i = 0; i < 200; i++) {
+    const a = i * 0.7 + t * (1 + i % 5) * 0.4, r = 150 + (i * 37) % 350;
+    g.fillStyle = `hsl(${(i * 13 + t * 60) % 360} 80% 60%)`;
+    g.beginPath(); g.arc(540 + Math.cos(a) * r, 960 + Math.sin(a) * r * 1.6, 8 + i % 12, 0, 7); g.fill();
+  }
+  n.textContent = Math.round(t * 1000);
+  requestAnimationFrame(step);
+});
+</script>

@@ -14,7 +14,7 @@
 ![C++](https://img.shields.io/badge/C++-compositor-101014)
 ![FFmpeg](https://img.shields.io/badge/FFmpeg-4.4+-101014)
 ![No GPU needed](https://img.shields.io/badge/GPU-not_needed-E63B2E)
-![macOS and Linux](https://img.shields.io/badge/macOS_and_Linux-E63B2E)
+![macOS, Linux and Windows](https://img.shields.io/badge/macOS,_Linux_and_Windows-E63B2E)
 
 </div>
 
@@ -80,20 +80,23 @@ Sample frames are always compared with Chrome, while the video is already being 
 
 ## Speed
 
-Total render time at 1080×1920, 30 fps, on an M1 Mac with 8 GB of RAM:
+Whole render, from the command to the finished MP4, on a 4-core Linux cloud machine with no GPU. Each time is the faster of two runs. HyperFrames is version 0.10.81 with its default settings; `vilo-render` uses its defaults too, CPU only.
 
-| Video | Chrome render | `vilo-render`, CPU only | `vilo-render`, Mac GPU |
+| Video (1080×1920, 30 fps unless noted) | HyperFrames | `vilo-render` | Faster by |
 | --- | --- | --- | --- |
-| 60 seconds, full edit with captions | 280–335 s | 104–142 s | **43 s** |
-| 40 seconds, animated story with sound | 311 s | 99–118 s | **26 s** |
-| 20 seconds, subtitles and sound | 103 s | **27 s** | |
-| 15 seconds, edit with sound | 81 s | **25 s** | |
-| 5 seconds, moving graphics | 25 s | **10 s** | |
-| 5 seconds, heavy blur | **46 s** | 48 s | |
-| 5 seconds, shapes that keep changing | **23 s** | 46 s | |
-| 10 seconds, growing text and a line that draws itself | | **4.5 s** | **4.1 s** |
+| 20 seconds, footage edit with titles | 43.1 s | **8.4 s** | 5.1× |
+| 10 seconds, text and an SVG that move | 12.1 s | **4.8 s** | 2.5× |
+| 5 seconds, text and an SVG that move | 7.4 s | **2.8 s** | 2.6× |
+| 5 seconds, the same with text shadows | 8.4 s | **3.3 s** | 2.6× |
+| 5 seconds, Lottie animation | 6.5 s | **2.1 s** | 3.1× |
+| 5 seconds, page moved by a script's timers | 7.7 s | **2.8 s** | 2.8× |
+| 5 seconds, canvas drawn by a script | 8.5 s | **7.2 s** | 1.2× |
+| 3 seconds, shader transition (640×480) | 6.1 s | **3.7 s** | 1.7× |
+| 3 seconds, colour-graded footage and image (640×600) | 5.1 s | **1.8 s** | 2.8× |
+| 2 seconds, Three.js scene (640×480) | 50.5 s | **2.7 s** | 19× |
+| 2 seconds, WebGPU (640×480) | 3.7 s | **2.0 s** | 1.9× |
 
-**Chrome render** means headless Chrome taking a screenshot of every frame, with four workers and no GPU. Empty cells were not measured. Most times are single runs, so expect yours to differ.
+The two videos measure alike: SSIM 0.989 for the footage edit, whose encoders differ, and 0.994 to 0.9999 for the rest, where 1 is identical. A canvas changes every pixel in every frame, so it still needs a screenshot per frame, and there the two are close. The pages are in [`bench/`](bench), and `bash bench/compare.sh` runs the same comparison on your computer. A [graphics card](#graphics-hardware) shortens the encoding further.
 
 ## Quick start
 
@@ -105,6 +108,9 @@ brew install ffmpeg pkg-config
 
 # Ubuntu
 sudo apt install ffmpeg g++ pkg-config libavcodec-dev libavformat-dev libswscale-dev
+
+# Windows: in an MSYS2 UCRT64 shell (https://www.msys2.org), with Node.js on the PATH
+pacman -S mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-ffmpeg mingw-w64-ucrt-x86_64-pkgconf
 ```
 
 **2. Add `vilo-render`** to your project, and the browser it uses.
@@ -307,7 +313,7 @@ Add `--json` to print the report as JSON, so other programs can read it.
 | `output` | Where the video goes | `renders/` in your folder |
 | `fps` | Frames per second | 30, or the page's own setting |
 | `start`, `end` | Render only this part, in seconds | The whole video |
-| `crf`, `preset` | The same as x264's in FFmpeg. Setting either one encodes on the CPU | `16` and `faster` |
+| `crf`, `preset` | The same as x264's in FFmpeg. Setting either one encodes on the CPU | `16` and `veryfast` |
 | `videoBitrate` | A target bitrate such as `10M`, instead of `crf` | |
 | `workers` | Number of CPU threads for compositing | Automatic |
 | `gpu` | `true` requires [graphics hardware](#graphics-hardware), `false` uses only the CPU (`--no-gpu`) | Used when it works |
@@ -334,7 +340,7 @@ npx vilo-render render my-video -o out.mp4 --vulkan
 
 The self-check then compares the card's own frames with Chrome's. If the card cannot be used, the render stops and says why. `warnings` names the card. Please [report](https://github.com/Yogesh-Dubey-Ayesavi/vilo-render/issues) how it goes, with the name of your card.
 
-`crf` and `preset` are x264 settings, so setting one of them uses the CPU. `quality`, `videoBitrate`, `maxBitrate`, `bufferSize` and `keyframeInterval` work on both. On Intel and AMD cards, `maxBitrate` without `videoBitrate` uses the CPU. The report's `encoder` says which encoder made the video. For the same picture on every computer, use `gpu: false`.
+`crf` and `preset` are x264 settings, so setting one of them uses the CPU. The default preset is `veryfast`, because encoding is the slowest step: it renders footage about 25% sooner than `faster`, and the picture measures the same (SSIM 0.998 between the two). Files can be up to about 12% larger; `quality: "delivery"` uses `fast` for the smallest files. `quality`, `videoBitrate`, `maxBitrate`, `bufferSize` and `keyframeInterval` work on both. On Intel and AMD cards, `maxBitrate` without `videoBitrate` uses the CPU. The report's `encoder` says which encoder made the video. For the same picture on every computer, use `gpu: false`.
 
 `--help` lists every option, and [`src/index.d.ts`](src/index.d.ts) has their types.
 
@@ -380,13 +386,23 @@ For GSAP, create a paused timeline and register it: `window.__timelines = { main
 - **Motion blur:** put `data-motion-blur="on"` on the outer element. `data-motion-blur-shutter` is the shutter angle in degrees (default 240). `data-motion-blur="off"` on a layer keeps it sharp. It blurs layers that move, turn or grow, not shapes that change inside a layer.
 - **Sound effects:** `data-fx-chain`, `data-automation` and `<hf-audio-group>` work on sound, on groups and on the outer element. They run HyperFrames' own effects code, so they sound the same.
 
+### 3D, WebGPU, shader transitions, colour grading and variables
+
+These follow HyperFrames' own rules, so a HyperFrames page renders here unchanged.
+
+- **3D and WebGPU:** draw in an `hf-seek` listener, and pass any promise to `event.detail.waitUntil()`. A page that builds itself first can put a promise, or an object of promises, in `window.__hf.buildReady`. Three.js scenes can read `window.__hfThreeTime`. WebGPU runs on SwiftShader's Vulkan, so it needs no graphics card.
+- **Shader transitions:** [HyperShader](https://www.npmjs.com/package/@hyperframes/shader-transitions) works as it does in HyperFrames. Each frame of a transition blends the two live scenes in the page, so text and footage stay sharp.
+- **Colour grading:** `data-color-grading` on an image or a video. Its colours come from HyperFrames' own runtime once, as a 33×33×33 table, so HyperFrames must be installed. Images are graded once, and footage through FFmpeg's `lut3d` into a copy, so grading costs nothing per frame. Vignettes, grain and the other effects that look beyond one pixel still go to HyperFrames.
+- **Variables:** `data-composition-variables`, `data-variable-values`, `var(--name)` and `window.__hyperframes.getVariables()`, with `--variables`, `--variables-file` and `--strict-variables`.
+- **Scripts in shadow roots, in web workers and that scroll** are recorded like the rest of the page. A worker runs on the film's clock, and a canvas handed to it with `transferControlToOffscreen` shows what it draws.
+
 ## Limits
 
 - It writes **MP4 (H.264)** only, with an even width and height.
-- **WebGPU, HyperFrames' 3D scenes, shader transitions, colour grading, page variables, and scripts that scroll or animate in a web worker or shadow root** are not supported. The engine looks for them before it starts and tells you, so they are not silently left out.
+- **Some HyperFrames features still go to HyperFrames:** colour grading with vignettes, grain or other effects, grading that scripts or CSS variables change, grading of groups or canvases, shared workers, and HyperFrames Studio's edits. The engine looks for them before it starts and tells you, so nothing is silently left out.
 - **The self-check is a sample**, not every frame. The report says how many arrangements were not checked.
 - **Intel and AMD processors** need AVX2, which most made since about 2015 have.
-- Windows is not supported yet.
+- **Windows is new.** It builds with MSYS2's compiler and FFmpeg, encodes on the CPU, and the test workflow runs every test on Windows. Please [report what breaks](https://github.com/Yogesh-Dubey-Ayesavi/vilo-render/issues).
 
 > [!WARNING]
 > Render only pages you trust. A page's scripts run in a browser without its usual sandbox.
@@ -406,6 +422,7 @@ src/tape.js          Runs in Chrome: keeps what scripts did, so any frame can be
 src/sound.js         Mixes the audio
 src/effects.js       Runs sound through effect chains
 src/features.js      What the engine cannot do, and how it notices
+src/grading.js       Colour grading, as tables made by HyperFrames' runtime
 native/cpu.cpp       The CPU compositor and encoder
 native/draw.hpp      Draws text and SVG shapes from their outlines
 native/gpu.swift     The Mac GPU version (Metal)
@@ -428,7 +445,7 @@ Contributions are welcome, and you do not have to write code. A page that render
 5. Run `npm test`, and `TEST_GPU=1 npm test` if you have graphics hardware. It takes about a minute, makes its own footage, and compares every frame with the browser's.
 6. Open a pull request that says what changed, why, and how you checked it.
 
-**Good places to start:** Windows support, more output formats, faster shape animation, and anything under [Limits](#limits).
+**Good places to start:** testing on Windows, more output formats, faster shape animation, and anything under [Limits](#limits).
 
 ## License
 

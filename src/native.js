@@ -6,18 +6,21 @@ import { run } from "./run.js";
 
 const home = dirname(dirname(fileURLToPath(import.meta.url)));
 const LIBRARIES = ["libavcodec", "libavformat", "libswscale", "libavutil"];
+const windows = process.platform === "win32";
+const exe = (name) => (windows ? name + ".exe" : name);
 const current = (program, source) => existsSync(program) && statSync(program).mtimeMs >= statSync(source).mtimeMs;
 
 // Compiled beside the target and then moved, so two renders starting together never see half a program.
 async function compile(program, command, args) {
     mkdirSync(dirname(program), { recursive: true });
-    const partial = `${program}.${process.pid}.${Math.random().toString(36).slice(2)}`;
+    // the extension stays last, as Windows needs
+    const partial = program.replace(/(\.exe)?$/, `.${process.pid}.${Math.random().toString(36).slice(2)}$1`);
     await run(command, [...args, "-o", partial]);
     renameSync(partial, program);
 }
 
 async function buildCpu(
-    program = join(home, "build/cpu-render"),
+    program = join(home, exe("build/cpu-render")),
     sources = [join(home, "native/draw.hpp"), join(home, "native/cpu.cpp")],
     extra = [],
     more = [],
@@ -30,7 +33,9 @@ async function buildCpu(
         [cflags, libs] = await Promise.all([flags("--cflags"), flags("--libs")]);
     } catch (e) {
         throw new Error(
-            "The FFmpeg development files are missing. Install them with: brew install ffmpeg pkg-config (Mac), or: sudo apt install ffmpeg g++ pkg-config libavcodec-dev libavformat-dev libswscale-dev (Linux). " +
+            "The FFmpeg development files are missing. Install them with: brew install ffmpeg pkg-config (Mac), " +
+                "sudo apt install ffmpeg g++ pkg-config libavcodec-dev libavformat-dev libswscale-dev (Linux), or " +
+                "pacman -S mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-ffmpeg mingw-w64-ucrt-x86_64-pkgconf in an MSYS2 UCRT64 shell (Windows). " +
                 e.message,
         );
     }
@@ -46,6 +51,7 @@ async function buildCpu(
         source,
         ...libs,
         "-lpthread",
+        ...(windows ? ["-lshell32"] : []), // the wide command line, for names outside the local code page
     ]);
     return program;
 }
