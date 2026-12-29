@@ -95,7 +95,8 @@ function volume(clip) {
             b = points[i + 1];
         text = `if(lt(t,${n(b.t)}),${n(a.v)}+(${n((b.v - a.v) / Math.max(1e-6, b.t - a.t))})*(t-${n(a.t)}),${text})`;
     }
-    return `volume=${text.replaceAll(",", "\\,")}:eval=frame`;
+    // The volume moves once for each block of samples. FFmpeg's own blocks differ between versions and can be 40 ms long.
+    return `asetnsamples=n=256:p=0,volume=${text.replaceAll(",", "\\,")}:eval=frame`;
 }
 
 function speed(rate) {
