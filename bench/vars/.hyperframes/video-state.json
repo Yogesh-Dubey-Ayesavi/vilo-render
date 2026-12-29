@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "historyId": "12d50e86-f3de-46f5-988d-8994911007dc",
+  "currentRevision": null,
+  "pendingChanges": false,
+  "files": {
+    "index.html": {
+      "hash": "7a412e1f5515517ca2d6ed445f93991368c21bed4d4e2c6e8555ec06e9b53b30",
+      "content": "/root/.cache/hyperframes/history/12d50e86-f3de-46f5-988d-8994911007dc/blobs/7a/7a412e1f5515517ca2d6ed445f93991368c21bed4d4e2c6e8555ec06e9b53b30"
+    },
+    "scenes/card.html": {
+      "hash": "4e4cf1ddae39f290ad3049591b529783c6212719050d551e6e95b6c39ad13b82",
+      "content": "/root/.cache/hyperframes/history/12d50e86-f3de-46f5-988d-8994911007dc/blobs/4e/4e4cf1ddae39f290ad3049591b529783c6212719050d551e6e95b6c39ad13b82"
+    }
+  },
+  "revisions": {},
+  "checks": {
+    "latest": null,
+    "revisions": {},
+    "unversioned": []
+  },
+  "snapshots": {
+    "latest": null,
+    "revisions": {},
+    "unversioned": []
+  },
+  "renders": {
+    "latest": {
+      "id": "57e0eb2f-3628-46e8-9526-5772b960a306",
+      "completedAt": 1798541527619,
+      "output": "/tmp/tmp.1fmwlBK8BZ/vars-hf.mp4",
+      "status": "completed",
+      "revision": null
+    },
+    "retainedRevisions": []
+  },
+  "pendingArtifactCleanup": []
+}

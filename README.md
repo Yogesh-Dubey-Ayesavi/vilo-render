@@ -80,20 +80,23 @@ Sample frames are always compared with Chrome, while the video is already being 
 
 ## Speed
 
-Total render time at 1080×1920, 30 fps, on an M1 Mac with 8 GB of RAM:
+Whole render, from the command to the finished MP4, on a 4-core Linux cloud machine with no GPU. Each time is the faster of two runs. HyperFrames is version 0.10.81 with its default settings; `vilo-render` uses its defaults too, CPU only.
 
-| Video | Chrome render | `vilo-render`, CPU only | `vilo-render`, Mac GPU |
+| Video (1080×1920, 30 fps unless noted) | HyperFrames | `vilo-render` | Faster by |
 | --- | --- | --- | --- |
-| 60 seconds, full edit with captions | 280–335 s | 104–142 s | **43 s** |
-| 40 seconds, animated story with sound | 311 s | 99–118 s | **26 s** |
-| 20 seconds, subtitles and sound | 103 s | **27 s** | |
-| 15 seconds, edit with sound | 81 s | **25 s** | |
-| 5 seconds, moving graphics | 25 s | **10 s** | |
-| 5 seconds, heavy blur | **46 s** | 48 s | |
-| 5 seconds, shapes that keep changing | **23 s** | 46 s | |
-| 10 seconds, growing text and a line that draws itself | | **4.5 s** | **4.1 s** |
+| 20 seconds, footage edit with titles | 43.1 s | **8.4 s** | 5.1× |
+| 10 seconds, text and an SVG that move | 12.1 s | **4.8 s** | 2.5× |
+| 5 seconds, text and an SVG that move | 7.4 s | **2.8 s** | 2.6× |
+| 5 seconds, the same with text shadows | 8.4 s | **3.3 s** | 2.6× |
+| 5 seconds, Lottie animation | 6.5 s | **2.1 s** | 3.1× |
+| 5 seconds, page moved by a script's timers | 7.7 s | **2.8 s** | 2.8× |
+| 5 seconds, canvas drawn by a script | 8.5 s | **7.2 s** | 1.2× |
+| 3 seconds, shader transition (640×480) | 6.1 s | **3.7 s** | 1.7× |
+| 3 seconds, colour-graded footage and image (640×600) | 5.1 s | **1.8 s** | 2.8× |
+| 2 seconds, Three.js scene (640×480) | 50.5 s | **2.7 s** | 19× |
+| 2 seconds, WebGPU (640×480) | 3.7 s | **2.0 s** | 1.9× |
 
-**Chrome render** means headless Chrome taking a screenshot of every frame, with four workers and no GPU. Empty cells were not measured. Most times are single runs, so expect yours to differ.
+The two videos measure alike: SSIM 0.989 for the footage edit, whose encoders differ, and 0.994 to 0.9999 for the rest, where 1 is identical. A canvas changes every pixel in every frame, so it still needs a screenshot per frame, and there the two are close. The pages are in [`bench/`](bench), and `bash bench/compare.sh` runs the same comparison on your computer. A [graphics card](#graphics-hardware) shortens the encoding further.
 
 ## Quick start
 
