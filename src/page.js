@@ -344,6 +344,7 @@
             i,
             src: v.currentSrc || v.src || v.querySelector("source")?.src || "",
             start: num(v, "data-start", 0),
+            grade: v.dataset.viloGrade, // HyperFrames' colour grading, for a graded copy (grading.js)
         }));
         // GSAP animations that are not in a timeline of ours play by themselves, so they need the clock.
         const ours = new Set(timelines().keys()),

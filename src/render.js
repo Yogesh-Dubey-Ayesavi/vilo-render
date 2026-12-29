@@ -28,6 +28,7 @@ import { unsupported, usesClock } from "./features.js";
 import { withFonts } from "./fonts.js";
 import * as footage from "./footage.js";
 import { findPackage, handOver } from "./hyperframes.js";
+import * as grading from "./grading.js";
 import { build, buildVulkan } from "./native.js";
 import { frameRate, needsHyperframes, settings } from "./options.js";
 import { listFonts, outlines } from "./outlines.js";
@@ -240,6 +241,7 @@ async function work(opt, mark, note, notes, cleanup) {
     let clocked = usesClock(whole.sources, project);
     // the page's own files, not what assemble.js adds to join its parts
     const hasTimeline = whole.sources.some((text) => text.includes("__timelines"));
+    let graded = null; // HyperFrames' colour gradings, as tables
     const openPage = async (browser) => {
         const page = await browser.newPage();
         await page.evaluateOnNewDocument(clock, { run: clocked, now: began, shader });
@@ -290,6 +292,25 @@ async function work(opt, mark, note, notes, cleanup) {
             await document.fonts.ready;
             await Promise.all([...document.images].map((i) => i.decode().catch(() => {})));
         });
+        const grades = await page.evaluate(() => [
+            ...new Set(
+                [...document.querySelectorAll("img[data-color-grading], video[data-color-grading]")].map((e) =>
+                    e.getAttribute("data-color-grading"),
+                ),
+            ),
+        ]);
+        if (grades.length) {
+            if (!graded) {
+                const runtime = grading.findRuntime(opt.dist);
+                if (!runtime) throw new NeedsHyperframes(["colour grading, whose colours come from HyperFrames"]);
+                const at = Date.now();
+                graded = await grading.bake(browser, server.address, grades, runtime);
+                if (graded.spatial.length)
+                    throw new NeedsHyperframes(["colour grading with vignettes, grain or other effects"]);
+                mark(`made ${grades.length} colour grading table(s) in ${seconds(Date.now() - at)} s`, 0.03);
+            }
+            await grading.applyInPage(page, graded.tables);
+        }
         await page.addScriptTag({ path: PAGE_SCRIPT });
         if (clocked) await page.addScriptTag({ path: TAPE_SCRIPT });
         const ready = await page.evaluate(async () => {
@@ -348,7 +369,15 @@ async function work(opt, mark, note, notes, cleanup) {
             try {
                 const file = onDisk(v.src);
                 if (!file) return { unsupported: "file not found: " + shortName(v.src) };
-                return { ...(await footage.probe(file)), file };
+                const meta = { ...(await footage.probe(file)), file };
+                if (!v.grade || meta.unsupported) return meta;
+                // a graded copy, made once, read like any other footage
+                const name = `graded-${v.i}`,
+                    cube = join(tmp, name + ".cube"),
+                    copy = join(tmp, name + ".mp4");
+                grading.writeCube(graded.tables.get(v.grade), cube);
+                await grading.gradeFootage(meta, cube, copy, signal);
+                return { ...(await footage.probe(copy)), file: copy };
             } catch (e) {
                 return { unsupported: String(e.message).slice(0, 100) };
             }

@@ -308,3 +308,117 @@ test("web workers run on the same clock, and draw on canvases handed to them", a
     await render({ dir, output: again, quality });
     assert.equal(similarity(output, again).worst, 1, "two renders differ");
 });
+
+test("shader transitions are drawn by the page each frame, as HyperFrames asks HyperShader to", async () => {
+    // A stand-in for HyperShader that keeps its side of the bargain: it wraps window.__hf.seek, and draws the
+    // transition's progress when asked to resolve. Real HyperShader needs its package, which tests cannot fetch.
+    const dir = page(
+        "shader",
+        `<canvas id="c" width="320" height="240" style="top:0;left:0;display:none"></canvas>
+        <script>
+            const HyperShader = { ready: window.__HF_VIRTUAL_TIME__ && window.__HF_PAGE_SIDE_COMPOSITING__ };
+            const c = document.getElementById("c"), g = c.getContext("2d");
+            let at = 0;
+            const wrap = setInterval(() => {
+                const seek = window.__hf && window.__hf.seek;
+                if (typeof seek !== "function") return;
+                clearInterval(wrap);
+                window.__hf.seek = (t) => { seek(t); at = t; c.style.display = "none"; window.__hf_page_composite_pending = t >= 0.2 && t < 0.8; };
+            }, 50);
+            window.__hf_page_composite_prepare = async () => true;
+            window.__hf_page_composite_resolve = () => {
+                const light = Math.round(((at - 0.2) / 0.6) * 255);
+                g.fillStyle = HyperShader.ready ? "rgb(" + light + "," + light + "," + light + ")" : "red";
+                g.fillRect(0, 0, 320, 240);
+                c.style.display = "block";
+            };
+        </script>`,
+    );
+    const output = join(work, "shader.mp4"),
+        report = await render({ dir, output, quality });
+    assert.equal(report.renderer, "vilo-render", report.warnings.join("; "));
+    near(picture(output, 3)(160, 120), 0, 4, "before the transition");
+    for (const f of [9, 15, 21])
+        near(picture(output, f)(160, 120), Math.round(((f / 30 - 0.2) / 0.6) * 255), 6, `frame ${f}`);
+    near(picture(output, 27)(160, 120), 0, 4, "after the transition");
+});
+
+test("colour grading of images and footage comes from HyperFrames' runtime, made once into a table", async () => {
+    // A stand-in for HyperFrames' runtime that grades as the real one does, into a canvas beside each picture:
+    // "invert" changes each pixel by itself, "vignette" darkens by the distance from the middle.
+    const hyperframes = join(work, "hf-grading"),
+        dist = join(hyperframes, "node_modules/hyperframes/dist");
+    mkdirSync(dist, { recursive: true });
+    writeFileSync(join(dist, "fontLocalizeCli.js"), 'import { injectDeterministicFontFaces } from "./fonts.js";');
+    writeFileSync(join(dist, "fonts.js"), "export const injectDeterministicFontFaces = (html) => html;");
+    writeFileSync(
+        join(dist, "hyperframe.runtime.iife.js"),
+        `(async () => {
+            for (const el of document.querySelectorAll("img[data-color-grading]")) {
+                await el.decode();
+                const kind = JSON.parse(el.getAttribute("data-color-grading")).preset;
+                const c = document.createElement("canvas"), w = (c.width = el.naturalWidth), h = (c.height = el.naturalHeight);
+                const g = c.getContext("2d");
+                g.drawImage(el, 0, 0);
+                const d = g.getImageData(0, 0, w, h);
+                for (let p = 0; p < d.data.length; p += 4)
+                    for (let k = 0; k < 3; k++) {
+                        const i = p / 4, x = i % w, y = Math.floor(i / w), far = Math.hypot(x / w - 0.5, y / h - 0.5);
+                        d.data[p + k] = kind === "invert" ? 255 - d.data[p + k] : d.data[p + k] * (1 - far);
+                    }
+                g.putImageData(d, 0, 0);
+                c.id = "__hf_color_grading_" + el.id;
+                el.after(c);
+            }
+        })();`,
+    );
+    const make = (name, kind) => {
+        const dir = page(
+            name,
+            `<video src="grey.mp4" muted data-start="0" data-duration="1" style="top:0;left:0;width:160px;height:120px" data-color-grading='{"preset":"invert"}'></video>
+            <img src="grey.png" style="top:120px;left:0;width:160px;height:120px" data-color-grading='{"preset":"${kind}"}'>
+            <img src="grey.png" style="top:120px;left:160px;width:160px;height:120px">`,
+        );
+        tool("ffmpeg", [
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=0x404040:s=160x120:d=1:r=30",
+            "-pix_fmt",
+            "yuv420p",
+            join(dir, "grey.mp4"),
+        ]);
+        tool("ffmpeg", [
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=0x404040:s=160x120",
+            "-frames:v",
+            "1",
+            join(dir, "grey.png"),
+        ]);
+        return dir;
+    };
+    const output = join(work, "grading.mp4"),
+        report = await render({ dir: make("grading", "invert"), output, quality, hyperframes });
+    assert.equal(report.renderer, "vilo-render", report.warnings.join("; "));
+    const at = picture(output, 15);
+    near(at(80, 60), 255 - 64, 6, "graded footage");
+    near(at(80, 180), 255 - 64, 6, "graded image");
+    near(at(240, 180), 64, 6, "an image without grading");
+    // a vignette looks at where a pixel is, which no table can say
+    await assert.rejects(
+        render({
+            dir: make("vignette", "vignette"),
+            output: join(work, "vignette.mp4"),
+            quality,
+            hyperframes,
+            fallback: false,
+        }),
+        /vignettes/,
+    );
+});

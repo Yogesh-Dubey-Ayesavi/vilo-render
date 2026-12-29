@@ -155,6 +155,10 @@ test("every feature the engine lacks is noticed", () => {
         `<audio data-automation='{"version":1,"lanes":[{"target":"speed","points":[{"t":0,"v":1}]}]}'>`,
         "<script>new DotLottieWorker({})</script>",
         "<script>requestAnimationFrame(() => new SharedWorker('w.js'))</script>",
+        '<canvas data-color-grading=\'{"preset":"food-pop"}\'>',
+        "<div data-color-group='{}'>",
+        "<style>img { --hf-color-grading-exposure: 0.2 }</style>",
+        "<script>img.setAttribute('data-color-grading', grade)</script>",
     ])
         assert.ok(seen(html), html);
     for (const html of [
@@ -173,6 +177,9 @@ test("every feature the engine lacks is noticed", () => {
         "<script>requestAnimationFrame(() => list.scrollTo(0, 9))</script>",
         "<script>requestAnimationFrame(() => el.attachShadow({ mode: 'open' }))</script>",
         "<script>window.__hf = window.__hf || {}; window.__hf.buildReady = p; addEventListener('hf-seek', draw)</script>",
+        "<img src='a.png' data-color-grading='{\"preset\":\"food-pop\"}'>",
+        "<video src='a.mp4' data-color-grading='{\"preset\":\"food-pop\"}'>",
+        "<script>HyperShader.init({ scenes: ['a', 'b'], transitions: [{ time: 1, shader: 'domain-warp' }] })</script>",
     ])
         assert.equal(seen(html), 0, html);
 });
