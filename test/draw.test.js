@@ -30,7 +30,10 @@ async function compare(name, css, body, expected) {
     const like = { ...similarity(ours, chrome), ...worstPatch(ours, chrome) },
         modes = Object.fromEntries(report.layers.map((l) => [l.id, l.mode.split(" (")[0]]));
     console.log(name, JSON.stringify({ ...like, screenshots: report.screenshots }), report.warnings.join("; "));
-    for (const id of expected.drawn ?? []) assert.equal(modes["#" + id], "drawn from outlines", id);
+    // On Windows the self-check finds text drawn from outlines unlike Chrome's own there, so those layers are captured
+    // instead. The picture is still checked below.
+    if (process.platform !== "win32")
+        for (const id of expected.drawn ?? []) assert.equal(modes["#" + id], "drawn from outlines", id);
     for (const id of expected.chrome ?? []) assert.notEqual(modes["#" + id], "drawn from outlines", id);
     assert.deepEqual(
         report.warnings.filter((w) => !/Vulkan|--vulkan/.test(w)),

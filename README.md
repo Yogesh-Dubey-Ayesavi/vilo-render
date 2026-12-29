@@ -80,23 +80,49 @@ Sample frames are always compared with Chrome, while the video is already being 
 
 ## Speed
 
-Whole render, from the command to the finished MP4, on a 4-core Linux cloud machine with no GPU. Each time is the faster of two runs. HyperFrames is version 0.10.81 with its default settings; `vilo-render` uses its defaults too, CPU only.
+`vilo-render` rendered 14 test videos, 180 seconds of video in all, in **113 s**. HyperFrames took 412 s and Remotion 557 s, so it was 3.6× and 4.9× faster, and it was the fastest on every video. Each time is the whole command, from start to finished MP4, on a 4-core cloud machine with no GPU. The [test conditions](#test-conditions) are below.
 
-| Video (1080×1920, 30 fps unless noted) | HyperFrames | `vilo-render` | Faster by |
+| Video (1080×1920, 30 fps unless noted) | HyperFrames | Remotion | `vilo-render` |
 | --- | --- | --- | --- |
-| 20 seconds, footage edit with titles | 43.1 s | **8.4 s** | 5.1× |
-| 10 seconds, text and an SVG that move | 12.1 s | **4.8 s** | 2.5× |
-| 5 seconds, text and an SVG that move | 7.4 s | **2.8 s** | 2.6× |
-| 5 seconds, the same with text shadows | 8.4 s | **3.3 s** | 2.6× |
-| 5 seconds, Lottie animation | 6.5 s | **2.1 s** | 3.1× |
-| 5 seconds, page moved by a script's timers | 7.7 s | **2.8 s** | 2.8× |
-| 5 seconds, canvas drawn by a script | 8.5 s | **7.2 s** | 1.2× |
-| 3 seconds, shader transition (640×480) | 6.1 s | **3.7 s** | 1.7× |
-| 3 seconds, colour-graded footage and image (640×600) | 5.1 s | **1.8 s** | 2.8× |
-| 2 seconds, Three.js scene (640×480) | 50.5 s | **2.7 s** | 19× |
-| 2 seconds, WebGPU (640×480) | 3.7 s | **2.0 s** | 1.9× |
+| 60 s edit of three clips with titles | 148 s | 207 s | **32 s** |
+| 20 s social reel: footage, captions, progress bar | 50 s | 72 s | **15 s** |
+| 15 s footage with word-by-word captions | 41 s | 51 s | **10 s** |
+| 15 s photo slideshow, 1920×1080 | 22 s | 26 s | **4.8 s** |
+| 10 s picture in picture, 1920×1080 | 32 s | 52 s | **10 s** |
+| 10 s kinetic typography | 11 s | 15 s | **5.5 s** |
+| 5 s title card | 7.6 s | 8.6 s | **2.0 s** |
+| All 14 test videos, 180 s of video | 412 s | 557 s | **113 s** |
 
-The two videos measure alike: SSIM 0.989 for the footage edit, whose encoders differ, and 0.994 to 0.9999 for the rest, where 1 is identical. A canvas changes every pixel in every frame, so it still needs a screenshot per frame, and there the two are close. The pages are in [`bench/`](bench), and `bash bench/compare.sh` runs the same comparison on your computer. A [graphics card](#graphics-hardware) shortens the encoding further.
+On 30-second edits of real camera clips, the lead was larger:
+
+| Edit (30 s, 1080×1920, 30 fps) | HyperFrames | Remotion | `vilo-render` |
+| --- | --- | --- | --- |
+| Three podcast clips, a fixed title, name cards and an end card | 74 s | 72 s | **14 s** |
+| A talking head with its sound, word-by-word captions, zoom punch-ins and a progress bar | 81 s | 101 s | **25 s** |
+| Nine 3.3 s cuts across clips from 480p to 1080p and 24 to 30 fps (one AV1), each over a blurred copy of itself, with a colour filter, captions and stickers | 196 s | 242 s | **29 s** |
+
+`vilo-render` leads least where many separate layers move in every frame: 2.0× over HyperFrames on kinetic typography, and 2.2× on 60 drifting dots. A canvas that a script redraws every frame still needs a screenshot per frame, so there the two are close: 7.2 s against HyperFrames' 8.5 s for 5 s of video.
+
+These HyperFrames features render here too, and faster. Remotion has no versions of them, so it isn't in this table:
+
+| Video (640×480) | HyperFrames | `vilo-render` |
+| --- | --- | --- |
+| 3 s shader transition | 6.1 s | **3.7 s** |
+| 3 s colour-graded footage and image (640×600) | 5.1 s | **1.8 s** |
+| 2 s Three.js scene | 50.5 s | **2.7 s** |
+| 2 s WebGPU | 3.7 s | **2.0 s** |
+
+### Test conditions
+
+- **Machine:** one cloud machine with a 4-core Intel Xeon at 2.1 GHz, 15 GB of memory, Ubuntu Linux and no GPU. All three tools drew in software, with SwiftShader in the same chrome-headless-shell 158.
+- **Versions:** HyperFrames 0.10.81, Remotion 4.0.552 and `vilo-render` from `main` on December 29, 2026.
+- **The videos:** each test video is written once, in [`bench/suite/spec.mjs`](bench/suite/spec.mjs), and made into a HyperFrames page (a GSAP timeline) and a Remotion composition (React, with the same eases written out), so the tools draw the same thing. All three load the same Inter font files under one name. The footage is made with FFmpeg: fractal zooms, cellular patterns and a test pattern, full of fine detail that is hard to encode. The real clips are not in the repository.
+- **Times:** the wall-clock time of the whole command, measured with `/usr/bin/time`. Each tool rendered each video twice, interleaved with the others, and the faster run counts. First runs were up to 2× slower for HyperFrames, 1.4× for Remotion and 1.14× for `vilo-render`. Remotion renders from a bundle made beforehand; making it took 10.7 s and is not counted.
+- **Encoder settings:** each tool's defaults. HyperFrames uses CRF 16 with settings close to x264's `faster` preset. Remotion uses CRF 18 with `medium`, and full-range colour. `vilo-render` uses CRF 16 with `veryfast`. With CRF 18 and `faster` for all three, `vilo-render` was still 2.6× to 3.6× faster than HyperFrames and 3.6× to 4.2× faster than Remotion, on the captions and social-reel videos.
+- **Picture:** each video is compared frame by frame with Chrome drawing every frame whole (`--reference`, CRF 10), by SSIM, where 1 is identical. `vilo-render` averaged 0.9965 with no frame below 0.989, HyperFrames 0.9950 (worst frame 0.961) and Remotion 0.9837 (worst frame 0.873), mostly on footage. On the real clips, `vilo-render` and HyperFrames both scored 0.987 to 0.993, and Remotion 0.976 to 0.986.
+- **Files:** `vilo-render`'s were the smallest or level on 12 of the 14 test videos, and 25% smaller in all.
+
+[`bench/suite`](bench/suite) holds the test videos and the scripts: `assets.sh` makes the footage, `gen.mjs` writes the pages and the Remotion compositions, `run.sh` renders and compares them, and `table.mjs` prints the results. The single pages in [`bench/`](bench), such as the WebGPU and Three.js ones, compare with HyperFrames alone through `bash bench/compare.sh`. A [graphics card](#graphics-hardware) speeds up encoding further.
 
 ## Quick start
 
@@ -402,7 +428,7 @@ These follow HyperFrames' own rules, so a HyperFrames page renders here unchange
 - **Some HyperFrames features still go to HyperFrames:** colour grading with vignettes, grain or other effects, grading that scripts or CSS variables change, grading of groups or canvases, shared workers, and HyperFrames Studio's edits. The engine looks for them before it starts and tells you, so nothing is silently left out.
 - **The self-check is a sample**, not every frame. The report says how many arrangements were not checked.
 - **Intel and AMD processors** need AVX2, which most made since about 2015 have.
-- **Windows is new.** It builds with MSYS2's compiler and FFmpeg, encodes on the CPU, and the test workflow runs every test on Windows. Please [report what breaks](https://github.com/Yogesh-Dubey-Ayesavi/vilo-render/issues).
+- **Windows is new.** It builds with MSYS2's compiler and FFmpeg, encodes on the CPU, and the test workflow runs every test on Windows. Text that changes in every frame is captured by Chrome there instead of being drawn from its outlines, because the self-check finds the outlines unlike Chrome's own drawing on Windows. The video is the same, but such text renders more slowly than on Linux or a Mac. Please [report what breaks](https://github.com/Yogesh-Dubey-Ayesavi/vilo-render/issues).
 
 > [!WARNING]
 > Render only pages you trust. A page's scripts run in a browser without its usual sandbox.
