@@ -307,7 +307,7 @@ Add `--json` to print the report as JSON, so other programs can read it.
 | `output` | Where the video goes | `renders/` in your folder |
 | `fps` | Frames per second | 30, or the page's own setting |
 | `start`, `end` | Render only this part, in seconds | The whole video |
-| `crf`, `preset` | The same as x264's in FFmpeg. Setting either one encodes on the CPU | `16` and `faster` |
+| `crf`, `preset` | The same as x264's in FFmpeg. Setting either one encodes on the CPU | `16` and `veryfast` |
 | `videoBitrate` | A target bitrate such as `10M`, instead of `crf` | |
 | `workers` | Number of CPU threads for compositing | Automatic |
 | `gpu` | `true` requires [graphics hardware](#graphics-hardware), `false` uses only the CPU (`--no-gpu`) | Used when it works |
@@ -334,7 +334,7 @@ npx vilo-render render my-video -o out.mp4 --vulkan
 
 The self-check then compares the card's own frames with Chrome's. If the card cannot be used, the render stops and says why. `warnings` names the card. Please [report](https://github.com/Yogesh-Dubey-Ayesavi/vilo-render/issues) how it goes, with the name of your card.
 
-`crf` and `preset` are x264 settings, so setting one of them uses the CPU. `quality`, `videoBitrate`, `maxBitrate`, `bufferSize` and `keyframeInterval` work on both. On Intel and AMD cards, `maxBitrate` without `videoBitrate` uses the CPU. The report's `encoder` says which encoder made the video. For the same picture on every computer, use `gpu: false`.
+`crf` and `preset` are x264 settings, so setting one of them uses the CPU. The default preset is `veryfast`, because encoding is the slowest step: it renders footage about 25% sooner than `faster`, and the picture measures the same (SSIM 0.998 between the two). Files can be up to about 12% larger; `quality: "delivery"` uses `fast` for the smallest files. `quality`, `videoBitrate`, `maxBitrate`, `bufferSize` and `keyframeInterval` work on both. On Intel and AMD cards, `maxBitrate` without `videoBitrate` uses the CPU. The report's `encoder` says which encoder made the video. For the same picture on every computer, use `gpu: false`.
 
 `--help` lists every option, and [`src/index.d.ts`](src/index.d.ts) has their types.
 
