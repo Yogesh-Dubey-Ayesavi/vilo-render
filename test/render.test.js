@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { after, before, test } from "node:test";
 import { fromArguments, needsHyperframes, toArguments } from "../src/options.js";
 import { unsupported } from "../src/features.js";
@@ -274,4 +275,23 @@ test("the default file name and stopping", async () => {
         readdirSync(work).filter((f) => f.startsWith("stopped")),
         [],
     );
+});
+
+test("the command ends as soon as its video is made", () => {
+    // a timer left running keeps Node alive after the render, which the API's own timings do not show
+    const dir = page("ends", '<div style="width:40px;height:40px;background:#fff"></div>'),
+        output = join(work, "ends.mp4");
+    const began = Date.now();
+    const r = tool(process.execPath, [
+        fileURLToPath(new URL("../bin/vilo-render.js", import.meta.url)),
+        "render",
+        dir,
+        "-o",
+        output,
+        "--json",
+        ...(gpu ? [] : ["--no-gpu"]),
+    ]);
+    const seconds = (Date.now() - began) / 1000,
+        report = JSON.parse(r.stdout.trim().split("\n").pop());
+    assert.ok(seconds < report.totalTime + 10, `the command took ${seconds} s for a ${report.totalTime} s render`);
 });

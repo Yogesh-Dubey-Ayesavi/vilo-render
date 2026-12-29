@@ -285,8 +285,11 @@ async function work(opt, mark, note, notes, cleanup) {
             }
             return true;
         });
-        if (!(await Promise.race([built, new Promise((r) => setTimeout(r, opt.timelineTimeout, false))])))
-            throw new Error("the page's window.__hf.buildReady did not finish");
+        let timer;
+        const late = new Promise((r) => (timer = setTimeout(r, opt.timelineTimeout, false)));
+        const done = await Promise.race([built, late]);
+        clearTimeout(timer); // or the process waits for it before it ends
+        if (!done) throw new Error("the page's window.__hf.buildReady did not finish");
         await page.evaluate(async () => {
             for (const i of document.images) i.loading = "eager";
             await document.fonts.ready;

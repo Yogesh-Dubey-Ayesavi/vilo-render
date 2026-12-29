@@ -14,7 +14,7 @@
 ![C++](https://img.shields.io/badge/C++-compositor-101014)
 ![FFmpeg](https://img.shields.io/badge/FFmpeg-4.4+-101014)
 ![No GPU needed](https://img.shields.io/badge/GPU-not_needed-E63B2E)
-![macOS and Linux](https://img.shields.io/badge/macOS_and_Linux-E63B2E)
+![macOS, Linux and Windows](https://img.shields.io/badge/macOS,_Linux_and_Windows-E63B2E)
 
 </div>
 
@@ -105,6 +105,9 @@ brew install ffmpeg pkg-config
 
 # Ubuntu
 sudo apt install ffmpeg g++ pkg-config libavcodec-dev libavformat-dev libswscale-dev
+
+# Windows: in an MSYS2 UCRT64 shell (https://www.msys2.org), with Node.js on the PATH
+pacman -S mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-ffmpeg mingw-w64-ucrt-x86_64-pkgconf
 ```
 
 **2. Add `vilo-render`** to your project, and the browser it uses.
@@ -380,13 +383,23 @@ For GSAP, create a paused timeline and register it: `window.__timelines = { main
 - **Motion blur:** put `data-motion-blur="on"` on the outer element. `data-motion-blur-shutter` is the shutter angle in degrees (default 240). `data-motion-blur="off"` on a layer keeps it sharp. It blurs layers that move, turn or grow, not shapes that change inside a layer.
 - **Sound effects:** `data-fx-chain`, `data-automation` and `<hf-audio-group>` work on sound, on groups and on the outer element. They run HyperFrames' own effects code, so they sound the same.
 
+### 3D, WebGPU, shader transitions, colour grading and variables
+
+These follow HyperFrames' own rules, so a HyperFrames page renders here unchanged.
+
+- **3D and WebGPU:** draw in an `hf-seek` listener, and pass any promise to `event.detail.waitUntil()`. A page that builds itself first can put a promise, or an object of promises, in `window.__hf.buildReady`. Three.js scenes can read `window.__hfThreeTime`. WebGPU runs on SwiftShader's Vulkan, so it needs no graphics card.
+- **Shader transitions:** [HyperShader](https://www.npmjs.com/package/@hyperframes/shader-transitions) works as it does in HyperFrames. Each frame of a transition blends the two live scenes in the page, so text and footage stay sharp.
+- **Colour grading:** `data-color-grading` on an image or a video. Its colours come from HyperFrames' own runtime once, as a 33×33×33 table, so HyperFrames must be installed. Images are graded once, and footage through FFmpeg's `lut3d` into a copy, so grading costs nothing per frame. Vignettes, grain and the other effects that look beyond one pixel still go to HyperFrames.
+- **Variables:** `data-composition-variables`, `data-variable-values`, `var(--name)` and `window.__hyperframes.getVariables()`, with `--variables`, `--variables-file` and `--strict-variables`.
+- **Scripts in shadow roots, in web workers and that scroll** are recorded like the rest of the page. A worker runs on the film's clock, and a canvas handed to it with `transferControlToOffscreen` shows what it draws.
+
 ## Limits
 
 - It writes **MP4 (H.264)** only, with an even width and height.
-- **WebGPU, HyperFrames' 3D scenes, shader transitions, colour grading, page variables, and scripts that scroll or animate in a web worker or shadow root** are not supported. The engine looks for them before it starts and tells you, so they are not silently left out.
+- **Some HyperFrames features still go to HyperFrames:** colour grading with vignettes, grain or other effects, grading that scripts or CSS variables change, grading of groups or canvases, shared workers, and HyperFrames Studio's edits. The engine looks for them before it starts and tells you, so nothing is silently left out.
 - **The self-check is a sample**, not every frame. The report says how many arrangements were not checked.
 - **Intel and AMD processors** need AVX2, which most made since about 2015 have.
-- Windows is not supported yet.
+- **Windows is new.** It builds with MSYS2's compiler and FFmpeg, encodes on the CPU, and the test workflow runs every test on Windows. Please [report what breaks](https://github.com/Yogesh-Dubey-Ayesavi/vilo-render/issues).
 
 > [!WARNING]
 > Render only pages you trust. A page's scripts run in a browser without its usual sandbox.
@@ -406,6 +419,7 @@ src/tape.js          Runs in Chrome: keeps what scripts did, so any frame can be
 src/sound.js         Mixes the audio
 src/effects.js       Runs sound through effect chains
 src/features.js      What the engine cannot do, and how it notices
+src/grading.js       Colour grading, as tables made by HyperFrames' runtime
 native/cpu.cpp       The CPU compositor and encoder
 native/draw.hpp      Draws text and SVG shapes from their outlines
 native/gpu.swift     The Mac GPU version (Metal)
@@ -428,7 +442,7 @@ Contributions are welcome, and you do not have to write code. A page that render
 5. Run `npm test`, and `TEST_GPU=1 npm test` if you have graphics hardware. It takes about a minute, makes its own footage, and compares every frame with the browser's.
 6. Open a pull request that says what changed, why, and how you checked it.
 
-**Good places to start:** Windows support, more output formats, faster shape animation, and anything under [Limits](#limits).
+**Good places to start:** testing on Windows, more output formats, faster shape animation, and anything under [Limits](#limits).
 
 ## License
 
