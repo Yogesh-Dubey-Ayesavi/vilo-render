@@ -79,5 +79,3 @@ jobs:
       - run: npx --yes @puppeteer/browsers@2 install chrome-headless-shell@stable --path "$USERPROFILE/.cache/puppeteer"
       - run: npx vilo-render --build
       - run: node --test test/render.test.js test/video.test.js test/draw.test.js test/features.test.js
-        env:
-          VILO_RENDER_DEBUG: outlines # why text is not drawn from its outlines, while that differs from Linux

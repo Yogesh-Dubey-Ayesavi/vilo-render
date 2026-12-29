@@ -6,7 +6,7 @@
 set -uo pipefail
 HF=${HYPERFRAMES:-$PWD}
 OUT=$(mktemp -d)
-[ $# -eq 0 ] && set -- bench/*/
+[ $# -eq 0 ] && set -- $(ls -d bench/*/ | while read -r d; do [ -f "$d/index.html" ] && echo "$d"; done)
 best() { # command... -> the faster of two runs, in seconds, or "failed"
   local best=""
   for run in 1 2; do
