@@ -2,6 +2,8 @@
 // A pixel's coverage is the exact area of the outline inside it. Chrome's own text and shapes come out the same way
 // once font hinting is off, as it is for every render. Included by cpu.cpp.
 
+static void blurPlane(u8* p, int s, int w, int h, double sg);
+
 struct Outline {
     string k;  // M L Q C Z
     vector<double> p;
@@ -18,6 +20,11 @@ struct Ink {
     double alpha = 1, m[4], clip[4];  // m: the 2x2 part shared by all outlines
     vector<Put> puts;
     double width = 0, miter = 4, offset = 0;
+    double sigma = 0;  // a blurred fill, such as a text-shadow
+    // A linear gradient instead of rgb: its end points in the picture, and its colours along it as Y, U, V and alpha
+    bool grad = false;
+    double g[4];
+    vector<std::array<u8, 4>> lut;
     int cap = 0, join = 0;  // butt round square; miter round bevel
     vector<double> dash;
 };
@@ -41,6 +48,9 @@ static std::shared_ptr<vector<Ink>> readInk(Tok& t) {
     auto v = std::make_shared<vector<Ink>>(t.i());
     for (Ink& k : *v) {
         string kind = t.s();
+        k.grad = kind.size() > 1 && kind.back() == '+';
+        if (k.grad)
+            kind.pop_back();
         k.stroke = kind == "s";
         k.evenOdd = kind == "e";
         for (int& c : k.rgb)
@@ -50,6 +60,32 @@ static std::shared_ptr<vector<Ink>> readInk(Tok& t) {
             x = t.d();
         for (double& x : k.clip)
             x = t.d();
+        if (kind == "b")
+            k.sigma = t.d();
+        if (k.grad) {
+            for (double& x : k.g)
+                x = t.d();
+            vector<std::array<double, 5>> stops(t.i());
+            for (auto& st : stops)
+                for (double& x : st)
+                    x = t.d();
+            // 1024 steps along the gradient; colours mix in R'G'B' like Chrome's, which is the same as in Y'CbCr
+            k.lut.resize(1024);
+            for (int i = 0; i < 1024; i++) {
+                double at = i / 1023., c[4];
+                size_t j = 0;
+                while (j < stops.size() && stops[j][0] < at)
+                    j++;
+                const auto &a = stops[j ? j - 1 : 0], &b = stops[min(j, stops.size() - 1)];
+                double f = b[0] > a[0] ? (at - a[0]) / (b[0] - a[0]) : 1;
+                f = min(1., max(0., f));
+                for (int q = 0; q < 4; q++)
+                    c[q] = a[q + 1] + (b[q + 1] - a[q + 1]) * f;
+                double Y, U, V;
+                yuv((int)(c[0] + .5), (int)(c[1] + .5), (int)(c[2] + .5), Y, U, V);
+                k.lut[i] = {(u8)(Y + .5), (u8)(U + .5), (u8)(V + .5), (u8)lround(min(1., max(0., c[3])) * 255)};
+            }
+        }
         if (k.stroke) {
             k.width = t.d();
             k.cap = t.i();
@@ -441,11 +477,58 @@ static void inkRow(const Ink& k, int r, u8* out) {
     }
 }
 
+// A blurred ink: its coverage, blurred, in `mask`, whose corner is at (mx, my) and which is mw x mh. The outlines are
+// traced a margin beyond the region, so the blur near the region's edge sees what lies outside it.
+static thread_local vector<u8> blurMask;
+
+static bool blurredCover(const Ink& k, double tx, double ty, Region R, int& mx, int& my, int& mw, int& mh) {
+    const int e = ((int)ceil(3 * k.sigma) + 2) & ~1;
+    if (!trace(k, tx, ty, {R.x0 - e, R.y0 - e, R.x1 + e, R.y1 + e}))
+        return false;
+    mx = cover.x - e, my = cover.y - e, mw = cover.w + 2 * e, mh = cover.h + 2 * e;
+    blurMask.assign((size_t)mw * mh, 0);
+    for (int i = 0; i < cover.h; i++)
+        inkRow(k, i, &blurMask[(size_t)(i + e) * mw + e]);
+    blurPlane(blurMask.data(), mw, mw, mh, k.sigma);
+    return true;
+}
+
+// The gradient's colour at a point of the picture.
+static inline const std::array<u8, 4>& gradAt(const Ink& k, double x, double y) {
+    const double dx = k.g[2] - k.g[0], dy = k.g[3] - k.g[1], l = dx * dx + dy * dy;
+    double t = l > 0 ? ((x - k.g[0]) * dx + (y - k.g[1]) * dy) / l : 1;
+    return k.lut[(int)(min(1., max(0., t)) * 1023 + .5)];
+}
+
 // Straight into a frame or layer.
 static void drawInk(Lay& D, const vector<Ink>& inks, int tx, int ty, int alpha, Region R) {
     for (const Ink& k : inks) {
         int al = (int)(alpha * k.alpha + .5);
-        if (al <= 0 || !trace(k, tx, ty, R))
+        if (al <= 0)
+            continue;
+        if (k.sigma > 0) {
+            int mx, my, mw, mh;
+            if (!blurredCover(k, tx, ty, R, mx, my, mw, mh))
+                continue;
+            double Y, U, V;
+            yuv(k.rgb[0], k.rgb[1], k.rgb[2], Y, U, V);
+            const int x0 = max(mx, (R.x0 + 1) & ~1), x1 = min(mx + mw, R.x1) & ~1;
+            if (x1 <= x0)
+                continue;
+            u8 *y = T.g(13, mw), *u = T.g(14, mw), *v = T.g(15, mw);
+            memset(y, (int)(Y + .5), mw);
+            memset(u, (int)(U + .5), mw);
+            memset(v, (int)(V + .5), mw);
+            Rows r;
+            r.Y[0] = r.Y[1] = y;
+            r.U = u;
+            r.V = v;
+            for (int i = max(my, (R.y0 + 1) & ~1); i + 1 < min(my + mh, R.y1); i += 2)
+                blend(D, i, x0, x1, r, al, &blurMask[(size_t)(i - my) * mw + x0 - mx],
+                      &blurMask[(size_t)(i + 1 - my) * mw + x0 - mx]);
+            continue;
+        }
+        if (!trace(k, tx, ty, R))
             continue;
         double Y, U, V;
         yuv(k.rgb[0], k.rgb[1], k.rgb[2], Y, U, V);
@@ -458,13 +541,30 @@ static void drawInk(Lay& D, const vector<Ink>& inks, int tx, int ty, int alpha, 
         r.Y[0] = r.Y[1] = y;
         r.U = u;
         r.V = v;
+        u8* y1 = k.grad ? T.g(10, w) : y;
+        r.Y[1] = y1;
         for (int i = 0; i < cover.h; i += 2) {
             int a = min(cover.lo[i], cover.lo[i + 1]) & ~1, b = min(w, (max(cover.hi[i], cover.hi[i + 1]) + 1) & ~1);
             if (b <= a)
                 continue;
             inkRow(k, i, c0);
             inkRow(k, i + 1, c1);
-            blend(D, cover.y + i, cover.x + a, cover.x + b, r, al, c0 + a, c1 + a);
+            if (k.grad)
+                for (int x = a; x < b; x += 2) {
+                    const double X = cover.x + x - tx, Y0 = cover.y + i - ty;
+                    for (int q = 0; q < 2; q++) {
+                        const auto &p = gradAt(k, X + q + .5, Y0 + .5), &n = gradAt(k, X + q + .5, Y0 + 1.5);
+                        y[x + q] = p[0], y1[x + q] = n[0];
+                        c0[x + q] = (u8)div255(c0[x + q] * p[3]);
+                        c1[x + q] = (u8)div255(c1[x + q] * n[3]);
+                    }
+                    const auto& m = gradAt(k, X + 1, Y0 + 1);
+                    u[x / 2] = m[1], v[x / 2] = m[2];
+                }
+            Rows q = r;  // blend reads the colours from the first pixel it draws
+            if (k.grad)
+                q.Y[0] = y + a, q.Y[1] = y1 + a, q.U = u + a / 2, q.V = v + a / 2;
+            blend(D, cover.y + i, cover.x + a, cover.x + b, q, al, c0 + a, c1 + a);
         }
     }
 }
@@ -474,24 +574,44 @@ static void inkPicture(const vector<Ink>& inks, int w, int h, vector<u32>& px) {
     px.assign((size_t)w * h, 0);
     vector<u8> c;
     for (const Ink& k : inks) {
-        if (!trace(k, 0, 0, {0, 0, w, h}))
-            continue;
+        int cx, cy, cw, ch;  // where the coverage is
+        if (k.sigma > 0) {
+            if (!blurredCover(k, 0, 0, {0, 0, w, h}, cx, cy, cw, ch))
+                continue;
+        } else {
+            if (!trace(k, 0, 0, {0, 0, w, h}))
+                continue;
+            cx = cover.x, cy = cover.y, cw = cover.w, ch = cover.h;
+        }
         double Y, U, V;
         yuv(k.rgb[0], k.rgb[1], k.rgb[2], Y, U, V);
         const u32 v[4] = {(u32)(Y + .5), (u32)(U + .5), (u32)(V + .5), 255};
-        c.resize(cover.w);
-        for (int i = 0; i < cover.h; i++) {
-            inkRow(k, i, c.data());
-            if (cover.y + i >= h)
+        c.resize(cw);
+        for (int i = 0; i < ch; i++) {
+            if (cy + i < 0 || cy + i >= h)
                 continue;
-            u32* d = &px[(size_t)(cover.y + i) * w + cover.x];
-            for (int x = 0; x < cover.w && cover.x + x < w; x++) {
+            if (k.sigma > 0)
+                memcpy(c.data(), &blurMask[(size_t)i * cw], cw);
+            else
+                inkRow(k, i, c.data());
+            u32* d = &px[(size_t)(cy + i) * w] + cx;
+            for (int x = max(0, -cx); x < cw && cx + x < w; x++) {
                 int a = (int)(c[x] * k.alpha + .5);
                 if (!a)
                     continue;
+                const u32* col = v;
+                u32 gv[4];
+                if (k.grad) {
+                    const auto& p = gradAt(k, cx + x + .5, cy + i + .5);
+                    gv[0] = p[0], gv[1] = p[1], gv[2] = p[2], gv[3] = 255;
+                    a = div255(a * p[3]);
+                    col = gv;
+                    if (!a)
+                        continue;
+                }
                 u32 o = 0;
                 for (int q = 0; q < 4; q++)
-                    o |= (u32)min(255, div255(v[q] * a) + div255((d[x] >> (8 * q) & 255) * (255 - a))) << (8 * q);
+                    o |= (u32)min(255, div255(col[q] * a) + div255((d[x] >> (8 * q) & 255) * (255 - a))) << (8 * q);
                 d[x] = o;
             }
         }

@@ -278,9 +278,15 @@ export async function outlines({ fonts, pictures }, page, cdp) {
                     pen = t.width
                         ? ` ${[t.width, t.cap, t.join, t.miter, t.offset, t.dash.length, ...t.dash].map(r5).join(" ")}`
                         : "";
-                inks.push(
-                    `${paint(t.width ? "s" : t.evenOdd ? "e" : "f", t.color, m, clip)}${pen} 1 ${path} ${point(e, f).map(r5).join(" ")}`,
-                );
+                let grad = "";
+                if (t.gradient) {
+                    // its end points in the picture, then its stops
+                    const [x1, y1, x2, y2] = t.gradient.p,
+                        at = (x, y) => point(a * x + b * y + e, c * x + d * y + f);
+                    grad = ` ${[...at(x1, y1), ...at(x2, y2), t.gradient.stops.length, ...t.gradient.stops.flat()].map(r5).join(" ")}`;
+                }
+                const kind = (t.width ? "s" : t.evenOdd ? "e" : "f") + (t.gradient ? "+" : "");
+                inks.push(`${paint(kind, t.color, m, clip)}${grad}${pen} 1 ${path} ${point(e, f).map(r5).join(" ")}`);
                 continue;
             }
             const face = found.get(t.font),
@@ -304,7 +310,20 @@ export async function outlines({ fonts, pictures }, page, cdp) {
                 }
                 puts.push(`${id(`${t.font} ${g.id}`, () => shape)} ${r5(X)} ${r5(Y)}`);
             }
-            const m = [R[0], R[1], R[3], R[4]].map((v) => v * t.size);
+            const m = [R[0], R[1], R[3], R[4]].map((v) => v * t.size),
+                area = Math.sqrt(Math.abs(R[0] * R[4] - R[1] * R[3]));
+            // text-shadow: the same glyphs, moved and blurred, under the text; the last shadow is the lowest
+            for (const [dx, dy, sigma, color] of [...(t.shadows ?? [])].reverse()) {
+                const ox = R[0] * dx + R[1] * dy,
+                    oy = R[3] * dx + R[4] * dy,
+                    moved = puts.map((q) => {
+                        const [i, X, Y] = q.split(" ");
+                        return `${i} ${r5(+X + ox)} ${r5(+Y + oy)}`;
+                    });
+                inks.push(
+                    `${paint("b", color, m, [0, 0, w, h])} ${r5(sigma * area)} ${moved.length} ${moved.join(" ")}`,
+                );
+            }
             inks.push(`${paint("f", t.color, m, [0, 0, w, h])} ${puts.length} ${puts.join(" ")}`);
         }
         pics.set(picture, `drawn ${picture} ${w} ${h} ${inks.length} ${inks.join(" ")}`);
